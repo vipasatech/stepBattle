@@ -590,12 +590,18 @@ class _FriendsListTab extends StatelessWidget {
           user: f,
           selected: selectedIds.contains(f.userId),
           showSelect: allowSelect,
-          // In selection mode → toggle. Otherwise → open the friend's
-          // public profile page (same destination as leaderboard row
-          // taps). Sheet dismisses first so the profile page lands on
-          // the shell navigator behind it.
-          onTap: allowSelect
-              ? () => onToggle(f)
+          // Selection mode keeps its chip action on `onTap`. Manage
+          // mode has a kebab as `trailing`, so there is no chip and
+          // `onTap` would be dropped — the profile open goes on
+          // `onRowTap` and fires from the row body instead. Passing it
+          // on `onTap` is what made this row dead to taps.
+          //
+          // Same destination as a leaderboard row tap. The sheet
+          // dismisses first so the profile page lands on the shell
+          // navigator rather than behind the sheet.
+          onTap: allowSelect ? () => onToggle(f) : null,
+          onRowTap: allowSelect
+              ? null
               : () => openUserProfile(
                     context,
                     userId: f.userId,
@@ -740,10 +746,16 @@ class _SearchTab extends StatelessWidget {
                           // Search results were the one place showing a
                           // person with no way to open them. Same
                           // destination as a leaderboard row tap.
-                          // The trailing chips (select / friend
-                          // request) keep their own gestures, so this
-                          // only fires on the row body.
-                          onTap: () => openUserProfile(
+                          //
+                          // Must be `onRowTap`: this row always has a
+                          // `trailing` (select chip or request button),
+                          // so `onTap` is never attached to anything.
+                          // It was passed here as `onTap` originally,
+                          // which is why search results stayed dead to
+                          // taps despite the callback being wired. The
+                          // trailing chips keep their own gestures —
+                          // this fires on the row body only.
+                          onRowTap: () => openUserProfile(
                             context,
                             userId: u.userId,
                             selfUid: currentUid,
@@ -1254,7 +1266,29 @@ class _UserRow extends StatelessWidget {
   final UserModel user;
   final bool selected;
   final bool showSelect;
+
+  /// Fires from the trailing select / invite CHIP, not the row.
+  ///
+  /// Only reachable when [trailing] is null and [showSelect] is true,
+  /// because the chip is the only thing it has ever been attached to.
+  /// Two call sites used to pass a profile-opening callback here and it
+  /// went nowhere — see [onRowTap].
   final VoidCallback? onTap;
+
+  /// Fires from the row BODY — avatar and name block only.
+  ///
+  /// Separate from [onTap] because that one means "the chip was
+  /// tapped": in picker and instant-invite mode it toggles a selection
+  /// or sends an invite. Binding the body to the same callback would
+  /// make a tap anywhere on a battle-picker row select or invite, which
+  /// is not what those rows do today.
+  ///
+  /// The body is wrapped rather than the whole `Row` so the kebab,
+  /// `_RequestButton` and the picker chips keep their own hit areas.
+  /// Null here leaves the `InkWell` inert — no ripple, no gesture — so
+  /// rows that don't want a body tap are unaffected.
+  final VoidCallback? onRowTap;
+
   final Widget? trailing;
   /// Instant-invite loading state — renders a spinner in place of the
   /// `+` chip while the send RPC is in flight.
@@ -1268,6 +1302,7 @@ class _UserRow extends StatelessWidget {
     this.selected = false,
     this.showSelect = true,
     this.onTap,
+    this.onRowTap,
     this.trailing,
     this.sending = false,
     this.selectedLabel = 'Added',
@@ -1280,31 +1315,51 @@ class _UserRow extends StatelessWidget {
       padding: const EdgeInsets.only(bottom: 10),
       child: Row(
         children: [
-          AvatarCircle(
-            radius: 26,
-            imageUrl: user.avatarURL,
-            initials: user.friendlyName.isNotEmpty
-                ? user.friendlyName[0].toUpperCase()
-                : '?',
-            borderColor: AppColors.primary.withValues(alpha: 0.2),
-            borderWidth: 2,
-          ),
-          const SizedBox(width: 14),
+          // Body = avatar + name block, and the tap target for
+          // [onRowTap]. Expanded moves out here from around the text
+          // Column so the InkWell covers the whole body width rather
+          // than just the glyphs; the inner Expanded still lets the
+          // text take the space the avatar leaves. InkWell + Material
+          // matches how a leaderboard rank row feels to press
+          // (rank_row.dart), since both now open the same profile.
           Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(user.friendlyName,
-                    style: theme.textTheme.titleSmall
-                        ?.copyWith(fontWeight: FontWeight.w700)),
-                Text(
-                  user.userCode.isNotEmpty
-                      ? '${user.userCode} · Level ${user.level}'
-                      : 'Level ${user.level} · Rank #${user.rank}',
-                  style: theme.textTheme.bodySmall
-                      ?.copyWith(color: AppColors.onSurfaceVariant),
+            child: Material(
+              color: Colors.transparent,
+              child: InkWell(
+                onTap: onRowTap,
+                borderRadius: BorderRadius.circular(12),
+                child: Row(
+                  children: [
+                    AvatarCircle(
+                      radius: 26,
+                      imageUrl: user.avatarURL,
+                      initials: user.friendlyName.isNotEmpty
+                          ? user.friendlyName[0].toUpperCase()
+                          : '?',
+                      borderColor: AppColors.primary.withValues(alpha: 0.2),
+                      borderWidth: 2,
+                    ),
+                    const SizedBox(width: 14),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(user.friendlyName,
+                              style: theme.textTheme.titleSmall
+                                  ?.copyWith(fontWeight: FontWeight.w700)),
+                          Text(
+                            user.userCode.isNotEmpty
+                                ? '${user.userCode} · Level ${user.level}'
+                                : 'Level ${user.level} · Rank #${user.rank}',
+                            style: theme.textTheme.bodySmall?.copyWith(
+                                color: AppColors.onSurfaceVariant),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
                 ),
-              ],
+              ),
             ),
           ),
           if (trailing != null)
