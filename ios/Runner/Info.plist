@@ -124,6 +124,21 @@
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>StepBattle records your route during a Track session to show where you walked. Location is only accessed while a Track is active.</string>
 
+	<!-- Required by ITMS-90683 even though this app never requests Always.
+	     geolocator_apple and permission_handler_apple both compile
+	     requestAlwaysAuthorization into the binary, and Apple's uploader
+	     scans for API references rather than call sites. Build 1.1.7+50
+	     was accepted with a warning; the next submission would not be.
+
+	     Declaring the string shows the user NOTHING — iOS only presents the
+	     Always prompt when code calls requestAlwaysAuthorization, and
+	     permission_service.dart returns early on iOS before reaching that
+	     request. That early return, not the absence of this key, is what
+	     actually prevents the ask. So there is no guideline 5.1.1 exposure:
+	     no prompt is ever shown for a capability we do not use. -->
+	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
+	<string>StepBattle records your route during a Track session to show where you walked. Location is only accessed while a Track is active and the app is open; StepBattle never records your location in the background.</string>
+
 	<!-- Microphone — reserved for future voice features. Keep the string but the
 	     capability is only requested if a package pulls it in. -->
 	<key>NSMicrophoneUsageDescription</key>

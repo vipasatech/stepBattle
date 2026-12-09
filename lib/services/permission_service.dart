@@ -173,12 +173,19 @@ class PermissionService {
           : RunLocationStatus.denied;
     }
 
-    // iOS stops here. Always-location cannot be requested at all without
-    // NSLocationAlwaysAndWhenInUseUsageDescription, which this app does
-    // not declare — and should not, because Track has no `location`
-    // background mode and stops recording when the screen locks
-    // (run_tracking_service.dart:38). Asking for a capability we cannot
-    // use fails silently AND is a guideline 5.1.1 rejection risk.
+    // iOS stops here, and THIS EARLY RETURN is what prevents the ask —
+    // not the Info.plist. Track has no `location` background mode and
+    // stops recording when the screen locks (run_tracking_service.dart:38),
+    // so always-location is a capability we could not use even if granted.
+    //
+    // NSLocationAlwaysAndWhenInUseUsageDescription IS now declared, which
+    // an earlier version of this comment said it should not be. That was
+    // wrong on the mechanism: geolocator_apple and permission_handler_apple
+    // compile requestAlwaysAuthorization into the binary regardless, so
+    // Apple's uploader demands the string (ITMS-90683) whatever we call.
+    // Declaring it shows the user nothing — the prompt only appears if
+    // requestAlwaysAuthorization is actually invoked, which this return
+    // guarantees it is not. Keep the return; do not "fix" the plist back.
     //
     // Foreground is therefore the complete, correct answer on iOS: report
     // `granted` rather than `foregroundOnly`, so the user is not warned
