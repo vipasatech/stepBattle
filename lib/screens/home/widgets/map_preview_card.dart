@@ -368,7 +368,15 @@ class _DrawnMapBackdrop extends StatelessWidget {
         seed: ((lat * 1000).round() * 31 + (lng * 1000).round()) & 0x7fffffff,
         isDark: Theme.of(context).brightness == Brightness.dark,
       ),
-      child: const Center(child: _HomePin()),
+      // SizedBox is load-bearing. _HomePin is a childless Container, so
+      // with loose constraints it expands to fill the whole 180px card
+      // and BoxShape.circle inscribes a 180px disc. It used to get its
+      // size from flutter_map's Marker(width: 22, height: 22); when the
+      // tile layer was removed the Marker went with it and nothing
+      // replaced the constraint.
+      child: const Center(
+        child: SizedBox(width: 22, height: 22, child: _HomePin()),
+      ),
     );
   }
 }
