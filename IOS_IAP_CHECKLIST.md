@@ -523,7 +523,41 @@ is **not** an existing Apple ID.
 On the test iPhone: Settings → App Store → Sandbox Account, sign in
 there. Do not sign into the main Apple ID with it.
 
-## 9. Then hand back to me
+## 9. ~~Then hand back to me~~ — **BUILD 50 ON TESTFLIGHT** ✅
+
+Uploaded 2026-12-09. Delivery UUID `1181e696-9b0e-44cc-8e37-3f237787d3fc`,
+79 MB. `--validate-app` passed with no errors before upload.
+
+Version `1.1.7+50`. Build 49 was already consumed — builds 40–49 all
+exist on App Store Connect, verified via the API before building rather
+than discovered by a rejected upload.
+
+**Two keychain traps cost a failed archive** — recorded in the
+`ios-build-keychain` memory. Short version: each SSH command is its own
+session, so unlock + `xcodebuild` must be ONE invocation, and
+`set-keychain-settings` refuses to run on a locked keychain.
+
+### Still to do — sandbox testing (step 8 of the build plan)
+
+Once Apple finishes processing and the build installs via TestFlight:
+
+- each of the three XP packs (₹99 / ₹499 / ₹999) — confirm XP credited
+  matches, and that `xp_purchases` records Apple's real charged price
+- each of the four subscriptions — confirm tier + expiry land on
+  `profiles`, and that `subscription_orders` gets a row
+- restore purchases
+- cancel → confirm `apple_notifications` logs the event
+- refund → confirm entitlement is revoked
+- a renewal notification (sandbox renews fast: 1 month ≈ 5 minutes)
+
+Use **Clear Purchase History** on the sandbox tester between consumable
+re-tests, or repeat buys behave oddly.
+
+Watch `apple_iap_verify` logs for `appleIap:products_missing` — it will
+list the three XP ids not created yet (`xp.2500`, `xp.5000`,
+`xp.10000`). Accurate, not a bug.
+
+
 
 Once 1, 3, 5, 6, 7 and 8 are done I can build iOS, push to TestFlight,
 and run step 8 of the build plan — each of the ten products, plus
