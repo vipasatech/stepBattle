@@ -552,18 +552,21 @@ Nothing would have been credited. The fix was made on reasoning and a
 measured probe; this is the first time it has been exercised by a real
 transaction.
 
+**The credit path is confirmed too, not just the purchase sheet:** XP
+was credited to the balance and the Pro badge appeared in the app. So
+`apple_iap_verify` ran, authenticated to Apple, read the transaction,
+and wrote to Supabase — `creditXp` and the subscription tier write both
+work. A completed StoreKit sheet alone would have proven none of that.
+
 What this does NOT yet confirm — still to do:
 
 - the **other** XP packs and subscription SKUs; only one of each was
   bought. Which ones is not recorded — worth noting next time.
-- that the amounts are right: XP credited matches the pack, and
-  `xp_purchases` stores Apple's real charged price (not a hardcoded one)
-- tier + expiry actually landing on `profiles`, and a row appearing in
-  `subscription_orders`
-- the purchase sheet succeeding is not the same as the server crediting
-  it. If the XP balance moved and the Pro badge appeared, that is the
-  credit path confirmed too — if you only saw Apple's "You're all set",
-  it is not.
+- that the amounts are exact: XP credited matches the pack's advertised
+  amount, and `xp_purchases` stores Apple's real charged price rather
+  than a hardcoded one. "Badge appeared" does not price-check anything.
+- tier **expiry** landing correctly on `profiles`, and a row appearing
+  in `subscription_orders`
 - restore purchases
 - cancel → confirm `apple_notifications` logs the event
 - refund → confirm entitlement is revoked
