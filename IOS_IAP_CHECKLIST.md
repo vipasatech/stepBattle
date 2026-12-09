@@ -537,14 +537,33 @@ than discovered by a rejected upload.
 session, so unlock + `xcodebuild` must be ONE invocation, and
 `set-keychain-settings` refuses to run on a locked keychain.
 
-### Still to do — sandbox testing (step 8 of the build plan)
+### Sandbox testing — FIRST BUY OF EACH KIND WORKS ✅
 
-Once Apple finishes processing and the build installs via TestFlight:
+**2026-12-10, on build 50 via TestFlight: an XP purchase and a
+subscription purchase both completed.** First real end-to-end proof of
+the whole chain — StoreKit → `apple_iap_verify` → Supabase — on a
+device, with a sandbox account, against Apple's live servers.
 
-- each of the three XP packs (₹99 / ₹499 / ₹999) — confirm XP credited
-  matches, and that `xp_purchases` records Apple's real charged price
-- each of the four subscriptions — confirm tier + expiry land on
-  `profiles`, and that `subscription_orders` gets a row
+This is the payoff for the `PROD_FALLTHROUGH` fix in
+`apple_iap_verify` (see section 6). Production answers 401 for a bundle
+id that has never shipped, and the old code only fell through to
+Sandbox on 404 — so it would have thrown on **every** sandbox purchase.
+Nothing would have been credited. The fix was made on reasoning and a
+measured probe; this is the first time it has been exercised by a real
+transaction.
+
+What this does NOT yet confirm — still to do:
+
+- the **other** XP packs and subscription SKUs; only one of each was
+  bought. Which ones is not recorded — worth noting next time.
+- that the amounts are right: XP credited matches the pack, and
+  `xp_purchases` stores Apple's real charged price (not a hardcoded one)
+- tier + expiry actually landing on `profiles`, and a row appearing in
+  `subscription_orders`
+- the purchase sheet succeeding is not the same as the server crediting
+  it. If the XP balance moved and the Pro badge appeared, that is the
+  credit path confirmed too — if you only saw Apple's "You're all set",
+  it is not.
 - restore purchases
 - cancel → confirm `apple_notifications` logs the event
 - refund → confirm entitlement is revoked
