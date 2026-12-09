@@ -1790,13 +1790,11 @@ class _DiscoverEntryTile extends ConsumerWidget {
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
           child: Row(
             children: [
-              Container(
+              // Fixed 42x42 box retained so the row's text alignment and
+              // spacing are unchanged; only the tinted backdrop is gone.
+              SizedBox(
                 width: 42,
                 height: 42,
-                decoration: BoxDecoration(
-                  color: AppColors.primary.withValues(alpha: 0.15),
-                  borderRadius: BorderRadius.circular(12),
-                ),
                 child: Icon(Icons.travel_explore,
                     color: AppColors.primary),
               ),

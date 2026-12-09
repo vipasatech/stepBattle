@@ -43,12 +43,10 @@ class HighlightedMissionCard extends StatelessWidget {
         children: [
           Row(
             children: [
+              // Padding kept so the title's horizontal position is
+              // unchanged; only the tinted backdrop is gone.
               Container(
                 padding: const EdgeInsets.all(8),
-                decoration: BoxDecoration(
-                  color: AppColors.primary.withValues(alpha: 0.18),
-                  borderRadius: BorderRadius.circular(10),
-                ),
                 child: AppIcon(AppIconAsset.mission,
                     size: 20, color: AppColors.primary),
               ),

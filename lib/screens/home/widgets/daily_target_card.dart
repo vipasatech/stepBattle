@@ -137,15 +137,11 @@ class _DailyTargetCardState extends ConsumerState<DailyTargetCard> {
               children: [
                 Row(
                   children: [
-                    Container(
+                    // Fixed 36x36 box retained so the row's text alignment
+                    // is unchanged; only the tinted backdrop is gone.
+                    SizedBox(
                       width: 36,
                       height: 36,
-                      decoration: BoxDecoration(
-                        color: reached
-                            ? AppColors.success.withValues(alpha: 0.15)
-                            : AppColors.primary.withValues(alpha: 0.15),
-                        borderRadius: BorderRadius.circular(10),
-                      ),
                       // Same mission glyph as the Featured card — one
                       // icon for "mission" across the app. The reached
                       // state keeps Material's check: that's a status

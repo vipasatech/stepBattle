@@ -1010,8 +1010,15 @@ class _BottomNavBar extends StatelessWidget {
         label: 'Ranks',
         branchIndex: _kRanks,
       ),
+      // Material rather than the Flaticon running-man asset. Every other
+      // item here is an outlined/filled Material pair, and the Flaticon
+      // art is a hairline outline with speed lines — tinting can change
+      // its colour but not its weight, so it read thin when inactive and
+      // stayed hollow when active while its neighbours filled solid.
+      // directions_run also matches what the Track cards already use.
       _PillItem(
-        iconAsset: AppIconAsset.run,
+        icon: Icons.directions_run_outlined,
+        activeIcon: Icons.directions_run,
         label: 'Track',
         branchIndex: _kTrack,
         liveDot: trackActive,

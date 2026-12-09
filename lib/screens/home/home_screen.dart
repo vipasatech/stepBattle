@@ -442,12 +442,10 @@ class _BellButton extends StatelessWidget {
         backgroundColor: Colors.transparent,
         builder: (_) => const NotificationsSheet(),
       ),
+      // Padding kept, surface fill dropped — bare bell on the header.
+      // The padding preserves the tap target and the unread badge offset.
       child: Container(
         padding: const EdgeInsets.all(8),
-        decoration: BoxDecoration(
-          color: scheme.surfaceContainerHigh,
-          borderRadius: BorderRadius.circular(12),
-        ),
         child: Stack(
           clipBehavior: Clip.none,
           children: [

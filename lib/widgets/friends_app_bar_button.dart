@@ -37,12 +37,11 @@ class FriendsAppBarButton extends ConsumerWidget {
           initialTab: pendingCount > 0 ? 2 : 0,
         ),
       ),
+      // Padding kept, surface fill dropped — the icon sits bare on the
+      // header. The padding is what preserves the tap target and the
+      // badge's offset, so the Container stays even without decoration.
       child: Container(
         padding: const EdgeInsets.all(8),
-        decoration: BoxDecoration(
-          color: scheme.surfaceContainerHigh,
-          borderRadius: BorderRadius.circular(12),
-        ),
         child: Stack(
           clipBehavior: Clip.none,
           children: [
