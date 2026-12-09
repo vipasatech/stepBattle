@@ -59,16 +59,25 @@ TileLayer osmTileLayerForBrightness(Brightness brightness) =>
 /// **1M/month for commercial** — which is us, since the app sells a Pro
 /// subscription. Past that, CARTO want a Basemaps Commercial plan. Worth
 /// re-checking if a map ever lands on a high-traffic screen.
+/// `changeme` is the placeholder `.env.example` ships, and that file's first
+/// line tells you to copy it to `.env` — so the documented onboarding path
+/// produces a key that is non-empty and still not a key. Sending it to CARTO
+/// returns tiles stamped "API KEY REQUIRED", which is the exact defect that
+/// shipped in 1.1.7+44. An empty key is a clean miss; `changeme` is a trap.
+/// Same guard `observability_service.dart` has used for its own secrets.
+bool _looksLikeRealKey(String s) =>
+    s.isNotEmpty && s != 'changeme' && s.length >= 8;
+
 String get _cartoKey => (dotenv.env['CARTO_API_KEY'] ?? '').trim();
 
 TileLayer _tileLayerFor(Brightness brightness) {
   final key = _cartoKey;
 
-  // Dark basemap, but only when we can authenticate. Without a key the
+  // Dark basemap, but only when we can authenticate. Without a usable key the
   // honest fallback is OSM's standard tiles: a light map inside a dark app
   // looks wrong, and a map plastered with watermarks looks broken. Wrong
   // beats broken, and it keeps a keyless dev build usable.
-  if (brightness == Brightness.dark && key.isNotEmpty) {
+  if (brightness == Brightness.dark && _looksLikeRealKey(key)) {
     return TileLayer(
       urlTemplate:
           'https://basemaps.cartocdn.com/rastertiles/dark_all/{z}/{x}/{y}.png'
