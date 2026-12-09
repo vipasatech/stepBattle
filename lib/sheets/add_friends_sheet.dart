@@ -1,6 +1,5 @@
 ﻿import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:go_router/go_router.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../config/colors.dart';
 import '../features/onboarding_tour/tour_controller.dart';
@@ -9,6 +8,7 @@ import '../features/onboarding_tour/tour_step.dart';
 import '../models/user_model.dart';
 import '../providers/auth_provider.dart';
 import '../providers/friend_provider.dart';
+import '../utils/open_user_profile.dart';
 import '../widgets/avatar_circle.dart';
 import '../widgets/bottom_sheet_handle.dart';
 import '../widgets/shimmer_loader.dart';
@@ -596,10 +596,12 @@ class _FriendsListTab extends StatelessWidget {
           // the shell navigator behind it.
           onTap: allowSelect
               ? () => onToggle(f)
-              : () {
-                  Navigator.of(context).pop();
-                  context.push('/users/${f.userId}');
-                },
+              : () => openUserProfile(
+                    context,
+                    userId: f.userId,
+                    selfUid: currentUid,
+                    popFirst: true,
+                  ),
           trailing: isManageMode
               ? _FriendKebab(onRemove: () => onRemove(f))
               : null,
@@ -735,6 +737,18 @@ class _SearchTab extends StatelessWidget {
                           user: u,
                           showSelect: false,
                           trailing: trailing,
+                          // Search results were the one place showing a
+                          // person with no way to open them. Same
+                          // destination as a leaderboard row tap.
+                          // The trailing chips (select / friend
+                          // request) keep their own gestures, so this
+                          // only fires on the row body.
+                          onTap: () => openUserProfile(
+                            context,
+                            userId: u.userId,
+                            selfUid: currentUid,
+                            popFirst: true,
+                          ),
                         );
                       },
                     ),

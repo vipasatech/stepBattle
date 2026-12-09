@@ -88,6 +88,25 @@ dependencies:
   supabase_flutter: ^2.8.0
   flutter_dotenv: ^5.2.1
 
+  # Apple In-App Purchase — the ONLY legal rail for digital goods on
+  # iOS (App Store guideline 3.1.1). Razorpay and Stripe remain the
+  # Android/web rails; see lib/providers/payment_provider_provider.dart
+  # for how the rail is selected.
+  #
+  # Version is pinned to what resolves under Flutter 3.27.1 / Dart 3.6:
+  # in_app_purchase_storekit 0.4.4, which is StoreKit 1. StoreKit 2's
+  # JWS serverVerificationData arrived in 0.4.8 and 0.4.9 raised the
+  # floor to Flutter 3.38 — we don't need it, because the server
+  # verifies via the App Store Server API using the transaction id
+  # StoreKit 1 already provides. Do NOT bump this without re-reading
+  # supabase/functions/apple_iap_verify/index.ts.
+  #
+  # This package pulls in_app_purchase_android, which merges
+  # com.android.vending.BILLING into the Android manifest. That
+  # permission is explicitly removed in
+  # android/app/src/main/AndroidManifest.xml — see the note there.
+  in_app_purchase: ^3.2.3
+
   # In-app XP purchases — Razorpay (India-native, ~2% MDR, native UPI).
   # Currently the DEFAULT provider (see PAYMENT_PROVIDER env flag in
   # lib/providers/payment_provider_provider.dart). Kept alive during
@@ -237,6 +256,14 @@ flutter:
   # The placeholder ships an empty IN-districts.geojson; replace with real
   # data to enable district polygons on the cinematic map for Indian users.
   assets:
+    # Custom PNG glyphs (Flaticon, monochrome alpha masks — tinted at
+    # runtime by AppIcon, which also corrects their full-bleed framing
+    # to Material's 20-in-24 live area). Listed file by file rather
+    # than as `assets/icons/` so the folder's README.md doesn't get
+    # bundled into the APK.
+    - assets/icons/mission.png
+    - assets/icons/running-man.png
+    - assets/icons/sneaker.png
     - assets/geo/IN-districts.geojson
     - assets/logos/logo.png
     - assets/logos/logo_square.png

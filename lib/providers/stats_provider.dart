@@ -91,8 +91,11 @@ class MissionStats {
 /// `xpEarnedToday` is the full "earned today" total (drip + goal + missions +
 /// battles), not just mission XP — sourced from `users.xpEarnedToday`.
 final missionStatsProvider = Provider<MissionStats>((ref) {
-  final dailyMissions = ref.watch(dailyMissionsProvider).valueOrNull ?? [];
-  final weeklyMissions = ref.watch(weeklyMissionsProvider).valueOrNull ?? [];
+  // Live-filtered (migration 0068): these two are the DENOMINATOR of
+  // the "3 / 7 missions" label. Counting a mission that hasn't started
+  // yet, or has already ended, would make 7/7 unreachable.
+  final dailyMissions = ref.watch(liveDailyMissionsProvider);
+  final weeklyMissions = ref.watch(liveWeeklyMissionsProvider);
   final dailyProgress = ref.watch(dailyProgressProvider).valueOrNull ?? [];
   final weeklyProgress = ref.watch(weeklyProgressProvider).valueOrNull ?? [];
   final profile = ref.watch(userProfileProvider).valueOrNull;

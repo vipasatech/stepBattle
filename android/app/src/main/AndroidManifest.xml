@@ -3,6 +3,20 @@
     <uses-permission android:name="android.permission.INTERNET"/>
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
 
+    <!-- Google Play Billing — DELIBERATELY REMOVED.
+         The in_app_purchase package (added for Apple IAP on iOS) drags
+         in in_app_purchase_android, whose manifest declares
+         com.android.vending.BILLING. StepBattle does NOT sell through
+         Play Billing on Android — Razorpay is the biller — and leaving
+         this permission in would tell Play Console otherwise, which
+         invites a billing-policy question we have no reason to answer.
+         The Play Billing library stays linked but is never initialised,
+         because nothing on Android constructs AppleIapService.
+         If this ever needs to come back, delete the line; do not just
+         flip the node value. -->
+    <uses-permission android:name="com.android.vending.BILLING"
+        tools:node="remove"/>
+
     <!-- Step counting -->
     <uses-permission android:name="android.permission.ACTIVITY_RECOGNITION"/>
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>

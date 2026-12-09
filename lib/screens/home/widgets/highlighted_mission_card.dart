@@ -3,7 +3,9 @@ import 'package:flutter/material.dart';
 import '../../../config/colors.dart';
 import '../../../providers/mission_provider.dart';
 import '../../../sheets/mission_detail_sheet.dart';
+import '../../../widgets/app_icon.dart';
 import '../../../widgets/glass_card.dart';
+import '../../../widgets/mission_countdown.dart';
 import '../../../widgets/progress_bar.dart';
 
 /// Single featured-mission card — big title, description, XP pill,
@@ -47,7 +49,7 @@ class HighlightedMissionCard extends StatelessWidget {
                   color: AppColors.primary.withValues(alpha: 0.18),
                   borderRadius: BorderRadius.circular(10),
                 ),
-                child: Icon(Icons.flag_rounded,
+                child: AppIcon(AppIconAsset.mission,
                     size: 20, color: AppColors.primary),
               ),
               const SizedBox(width: 10),
@@ -93,6 +95,16 @@ class HighlightedMissionCard extends StatelessWidget {
               ),
               maxLines: 2,
               overflow: TextOverflow.ellipsis,
+            ),
+          ],
+          // Countdown (migration 0068). Collapses to nothing when the
+          // mission has no `ends_at`, so an unscheduled card keeps its
+          // exact previous layout.
+          if (mission.endsAt != null || mission.startsAt != null) ...[
+            const SizedBox(height: 10),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: MissionCountdown(mission: mission, compact: true),
             ),
           ],
           const SizedBox(height: 14),

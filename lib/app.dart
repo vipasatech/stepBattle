@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'config/colors.dart';
@@ -8,6 +10,7 @@ import 'providers/local_profile_photo_provider.dart';
 import 'providers/mission_provider.dart';
 import 'providers/theme_mode_provider.dart';
 import 'providers/xp_telemetry_provider.dart';
+import 'services/apple_iap_service.dart';
 import 'services/local_profile_photo_service.dart';
 import 'utils/permission_coordinator.dart';
 
@@ -24,6 +27,22 @@ class _StepBattleAppState extends ConsumerState<StepBattleApp>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+
+    // Apple IAP purchase stream. Subscribed here — before any screen
+    // exists — rather than from a sheet, because StoreKit redelivers
+    // unfinished transactions at launch and those must be credited
+    // with no purchase UI open and nobody awaiting a result. That is
+    // also what makes Restore Purchases work.
+    //
+    // No-op off iOS and idempotent, so the unconditional call is safe:
+    // see AppleIapService.init(). Deliberately not awaited — a slow or
+    // unreachable App Store must never delay the first frame.
+    //
+    // This runs in initState rather than main() because the service
+    // lives in the widget tree's ProviderContainer; reading it from
+    // main() would need a second container and the invalidations it
+    // fires would land in the wrong one.
+    unawaited(ref.read(appleIapServiceProvider).init());
   }
 
   @override

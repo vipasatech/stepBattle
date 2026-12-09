@@ -486,10 +486,34 @@ class StepService {
       final weekly = await _missionService.getWeeklyMissions();
       final weeklyTotal = await getWeeklyTotal(userId);
 
-      final dailySteps =
-          daily.where((m) => m.category == MissionCategory.steps).toList();
-      final weeklySteps =
-          weekly.where((m) => m.category == MissionCategory.steps).toList();
+      // Scheduling-window gate (migration 0068). A mission outside its
+      // [starts_at, ends_at) window earns nothing.
+      //
+      // This is the gate that actually matters. `_upsertProgress` awards
+      // XP on the false->true completion transition, and `period_start`
+      // rolls over at midnight — so an ENDED mission left in this loop
+      // would re-complete and re-pay its reward every single day,
+      // forever. XP is purchasable with real money through Razorpay, so
+      // that is a live leak, not a cosmetic bug.
+      //
+      // Missions with both columns null (every row that pre-dates 0068)
+      // are always live, so this filter is a no-op until an admin
+      // actually schedules something.
+      final now = DateTime.now();
+      final dailySteps = daily
+          .where((m) => m.category == MissionCategory.steps && m.isLiveAt(now))
+          .toList();
+      final weeklySteps = weekly
+          .where((m) => m.category == MissionCategory.steps && m.isLiveAt(now))
+          .toList();
+
+      final skippedOffWindow = [
+        ...daily, ...weekly,
+      ]
+          .where((m) =>
+              m.category == MissionCategory.steps && !m.isLiveAt(now))
+          .map((m) => m.missionId)
+          .toList();
 
       AppLogger.mission.i('propagateSteps:start', fields: {
         'userId': userId,
@@ -499,6 +523,7 @@ class StepService {
         'weekStart': weekStart,
         'dailyStepMissions': dailySteps.map((m) => m.missionId).toList(),
         'weeklyStepMissions': weeklySteps.map((m) => m.missionId).toList(),
+        if (skippedOffWindow.isNotEmpty) 'skippedOffWindow': skippedOffWindow,
       });
 
       for (final m in dailySteps) {

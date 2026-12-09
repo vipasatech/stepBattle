@@ -43,12 +43,19 @@ class SwipeableCardStack extends StatefulWidget {
   /// "one card peeking, one more hinted below" look.
   final int peekCount;
 
-  /// Vertical inset between successive back cards, in px. Combined
-  /// with [scaleStep] this determines how visible the peek is —
-  /// picking values where `stackOffset > (frontHeight * (1 - scaleStep) / 2)`
-  /// guarantees the back card's bottom edge peeks below the front card.
-  /// Defaults calibrated for a ~200dp card.
-  final double stackOffset;
+  /// How far each successive back card's bottom edge shows below the
+  /// one in front of it, in px. Exact at any card height.
+  ///
+  /// Replaced `stackOffset` in 1.1.8. The old field was a raw downward
+  /// translation applied before a topCenter scale, which made the
+  /// visible peek `stackOffset*depth - H*(1 - scaleStep^depth)` — a
+  /// function of card height. At the documented ~200dp calibration it
+  /// looked right, but on a 250dp mission card the second card peeked
+  /// 4px and the third peeked 9.6px, so the deck rendered inverted,
+  /// and past ~300dp the second card stopped peeking at all. The stack
+  /// now pins each card's bottom edge explicitly, so depth ordering
+  /// holds for any content.
+  final double peekReveal;
 
   /// Scale ratio between the front card and the card behind it.
   /// Compounds — the third card is `frontScale * scaleStep^2`.
@@ -67,18 +74,28 @@ class SwipeableCardStack extends StatefulWidget {
   /// where dots would look silly.
   final bool showDots;
 
+  /// Gap between the bottom of the deck (including the peek strip) and
+  /// the dots row.
+  ///
+  /// Was effectively much smaller than it looked: the old peek cards
+  /// overflowed the Stack's layout box, so they ate into this gap
+  /// instead of sitting above it. The deck now reserves its own peek
+  /// height, which makes this value the real, visible gap.
+  final double dotsGap;
+
   const SwipeableCardStack({
     super.key,
     required this.children,
     this.peekCount = 2,
-    // 24dp offset + 0.92 scaleStep — calibrated so the back card's
-    // bottom edge peeks ~12dp below the front card's bottom edge,
-    // giving the "stack of paper" hint the previous defaults hid.
-    this.stackOffset = 24,
+    // 12dp per card + 0.92 scaleStep. Unlike the old stackOffset this
+    // is the literal number of pixels of each back card you see, at
+    // any card height.
+    this.peekReveal = 12,
     this.scaleStep = 0.92,
     this.swipeThreshold = 90,
     this.onTap,
     this.showDots = true,
+    this.dotsGap = 22,
   });
 
   @override
@@ -332,21 +349,32 @@ class _SwipeableCardStackState extends State<SwipeableCardStack>
       visibleIndices.add(idx);
     }
 
+    // How far the deepest visible card hangs below the front card.
+    // The Stack sizes itself to the front card only — back cards are
+    // Positioned.fill and paint outside it — so without reserving this
+    // the peek strip overlaps whatever follows, which is what made the
+    // gap to the dots look almost nonexistent.
+    final deepest = visibleIndices.length - 1;
+    final peekReserve = widget.peekReveal * deepest;
+
     // Column: Stack + optional dots strip.
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
-        Stack(
-          alignment: Alignment.topCenter,
-          clipBehavior: Clip.none,
-          children: [
-            // Back cards FIRST in the list → paint BELOW the front
-            // card. Rendered in reverse depth so the deepest sits at
-            // the bottom of the paint order.
-            for (int i = visibleIndices.length - 1; i >= 1; i--)
-              _backCardOverlay(depth: i, childIndex: visibleIndices[i]),
-            _frontCard(childIndex: visibleIndices.first),
-          ],
+        Padding(
+          padding: EdgeInsets.only(bottom: peekReserve),
+          child: Stack(
+            alignment: Alignment.topCenter,
+            clipBehavior: Clip.none,
+            children: [
+              // Back cards FIRST in the list → paint BELOW the front
+              // card. Rendered in reverse depth so the deepest sits at
+              // the bottom of the paint order.
+              for (int i = visibleIndices.length - 1; i >= 1; i--)
+                _backCardOverlay(depth: i, childIndex: visibleIndices[i]),
+              _frontCard(childIndex: visibleIndices.first),
+            ],
+          ),
         ),
         if (widget.showDots) _buildDots(),
       ],
@@ -358,23 +386,43 @@ class _SwipeableCardStackState extends State<SwipeableCardStack>
   /// down so the peek strip reads correctly.
   Widget _backCardOverlay({required int depth, required int childIndex}) {
     final scale = _pow(widget.scaleStep, depth);
-    final dy = widget.stackOffset * depth;
     // As the front card is dragged, the depth-1 peek card grows
     // slightly toward full size — foreshadows its promotion.
     final progress = (_drag.abs() /
             (MediaQuery.of(context).size.width * 0.6))
         .clamp(0.0, 1.0);
     final scaleBoost = depth == 1 ? progress * (1.0 - scale) : 0.0;
+    final effectiveScale = scale + scaleBoost;
+
+    // Pin the bottom edge, height-independently.
+    //
+    // Transform.scale from topCenter leaves the card's painted bottom
+    // at `effectiveScale * H` while its layout box stays H. A
+    // FractionalTranslation of `1 - effectiveScale` moves it down by
+    // exactly `(1 - effectiveScale) * H` — the one translation we can
+    // express as a fraction without measuring — which lands the bottom
+    // edge precisely on the front card's. The constant translate after
+    // it then drops the card by the literal peek amount.
+    //
+    // Net: bottom = H + peekReveal * depth, whatever H turns out to
+    // be. The old code translated by a constant BEFORE scaling, which
+    // is why the peek shrank as cards grew.
+    final reveal =
+        widget.peekReveal * depth * (1 - (depth == 1 ? progress : 0));
+
     return Positioned.fill(
       child: IgnorePointer(
         child: Transform.translate(
-          offset: Offset(0, dy * (1 - (depth == 1 ? progress : 0))),
-          child: Transform.scale(
-            alignment: Alignment.topCenter,
-            scale: scale + scaleBoost,
-            child: Opacity(
-              opacity: depth == 2 ? 0.72 : 1.0,
-              child: widget.children[childIndex],
+          offset: Offset(0, reveal),
+          child: FractionalTranslation(
+            translation: Offset(0, 1 - effectiveScale),
+            child: Transform.scale(
+              alignment: Alignment.topCenter,
+              scale: effectiveScale,
+              child: Opacity(
+                opacity: depth == 2 ? 0.72 : 1.0,
+                child: widget.children[childIndex],
+              ),
             ),
           ),
         ),
@@ -411,7 +459,7 @@ class _SwipeableCardStackState extends State<SwipeableCardStack>
   /// small vertical gap so it visually belongs to the deck above.
   Widget _buildDots() {
     return Padding(
-      padding: const EdgeInsets.only(top: 14, bottom: 2),
+      padding: EdgeInsets.only(top: widget.dotsGap, bottom: 2),
       child: Row(
         mainAxisAlignment: MainAxisAlignment.center,
         children: [

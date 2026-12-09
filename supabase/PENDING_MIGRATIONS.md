@@ -341,3 +341,64 @@ no popup until the app is rebuilt.
 **How to apply:** Dashboard → SQL Editor → paste → Run.
 
 **Rollback:** re-create the trigger (in the file). Non-destructive, but re-introduces all three problems.
+
+---
+
+## 0068 — Mission scheduling window
+
+**Status:** Pending
+**File:** [0068_mission_schedule.sql](migrations/0068_mission_schedule.sql)
+**Priority:** 🟢 LOW — purely additive; nothing breaks if it sits unapplied.
+
+**Why:** `missions` has no time columns, so a mission is live from
+creation until the admin deletes it. There is no way to schedule one
+ahead, and no end time to count down to. Adds `starts_at` / `ends_at`
+(both `timestamptz NULL`) plus an index.
+
+**`type` is not an expiry.** `daily` / `weekly` only picks which
+`period_start` the progress row is keyed by — i.e. how often the counter
+resets. These two columns are the separate question of when the mission
+stops existing. A `daily` mission with a 3-day window resets nightly and
+retires after 3 days.
+
+**Interval is half-open** — `[starts_at, ends_at)` — so `ends_at` is the
+first instant the mission is *not* live and back-to-back windows can
+share a boundary.
+
+**Regression safety:** every existing row gets `NULL` for both columns,
+and the client reads `(NULL, NULL)` as "always live". So the catalog
+behaves identically until an admin actually schedules something.
+
+**No CHECK constraint on ordering** — on purpose. The admin API
+validates `ends_at > starts_at` and returns a readable 400; a DB CHECK
+would show up as an opaque 500 in the editor and would block a
+legitimate two-step edit (widen the end, then move the start).
+
+**Pairs with a client change.** `MissionModel.isLiveAt` gates four
+things: the Home featured deck, the poster popup, the `missionStats`
+denominator, and — the one that matters — `StepService`'s XP award loop.
+Without the client half an ended mission would keep paying XP every
+midnight forever.
+
+⚠️ **Also needs the web half** (`stepBattle_web`): `api/admin-missions.js`
+selects an explicit column list, so until the two columns are added
+there the editor loads `undefined` for both and the next unrelated save
+silently wipes the schedule.
+
+**Cost:** two nullable columns on a table with a handful of rows, one
+small index. No rewrite, no lock worth measuring.
+
+**How to apply:** Dashboard → SQL Editor → paste → Run.
+
+**Verify:**
+```sql
+select column_name, data_type, is_nullable
+from information_schema.columns
+where table_schema = 'public' and table_name = 'missions'
+  and column_name in ('starts_at', 'ends_at');
+```
+Should return 2 rows, both `timestamp with time zone`, both `YES`.
+
+**Rollback:** `alter table public.missions drop column starts_at, drop column ends_at;`
+Destroys any schedules an admin has set, but nothing else — the client
+treats the missing keys as NULL and falls back to "always live".

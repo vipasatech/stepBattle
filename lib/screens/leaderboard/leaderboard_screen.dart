@@ -1,11 +1,11 @@
 ﻿import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:go_router/go_router.dart';
 
 import '../../config/colors.dart';
 import '../../models/leaderboard_entry_model.dart';
 import '../../providers/auth_provider.dart';
+import '../../utils/open_user_profile.dart';
 import '../../providers/connectivity_provider.dart';
 import '../../providers/leaderboard_provider.dart';
 import '../../providers/user_provider.dart';
@@ -684,17 +684,14 @@ class _LeaderboardListState extends ConsumerState<_LeaderboardList> {
   }
 
   void _showProfile(BuildContext context, LeaderboardEntry entry) {
-    // Self → own Profile tab (has Edit, Settings, Share, no Add-friend
-    // affordance). Everyone else → public profile at /users/:userId.
-    // Previously we routed self to /users/:selfUid too, which hit the
-    // profiles_public view and lost fields our own view has, plus
-    // rendered an inappropriate "Add friend" button.
-    final selfUid = ref.read(authStateProvider).valueOrNull?.id;
-    if (selfUid != null && entry.userId == selfUid) {
-      context.push('/profile');
-      return;
-    }
-    context.push('/users/${entry.userId}');
+    // The self-vs-public rule this used to own inline now lives in
+    // openUserProfile, so the friend list and friend search behave
+    // identically. See that function for why self is special-cased.
+    openUserProfile(
+      context,
+      userId: entry.userId,
+      selfUid: ref.read(authStateProvider).valueOrNull?.id,
+    );
   }
 }
 

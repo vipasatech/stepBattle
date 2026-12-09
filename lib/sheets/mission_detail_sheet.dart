@@ -5,6 +5,7 @@ import '../models/user_mission_progress_model.dart';
 import '../widgets/bottom_sheet_handle.dart';
 import '../widgets/fire_particles.dart';
 import '../widgets/glass_card.dart';
+import '../widgets/mission_countdown.dart';
 import '../widgets/progress_bar.dart';
 
 /// Full mission detail sheet — triggered by tapping any mission card.
@@ -109,6 +110,24 @@ class MissionDetailSheet extends StatelessWidget {
                 ),
               ),
             ),
+
+            // Scheduling window (migration 0068) — only rendered for a
+            // mission the admin actually scheduled. Sits under the
+            // status pill so the hero block stays untouched otherwise.
+            if (mission.startsAt != null || mission.endsAt != null) ...[
+              const SizedBox(height: 12),
+              Center(child: MissionCountdown(mission: mission)),
+              const SizedBox(height: 6),
+              Center(
+                child: Text(
+                  _windowLabel(mission),
+                  style: theme.textTheme.labelSmall?.copyWith(
+                    color: AppColors.onSurfaceVariant,
+                  ),
+                  textAlign: TextAlign.center,
+                ),
+              ),
+            ],
 
             const SizedBox(height: 28),
 
@@ -244,6 +263,32 @@ class MissionDetailSheet extends StatelessWidget {
         ),
       ),
     );
+  }
+
+  /// "8 Dec, 6:00 PM → 11 Dec, 11:59 PM" — absolute window under the
+  /// relative countdown, because "ends in 2d 4h" doesn't tell you
+  /// whether that's a Tuesday evening or a Wednesday morning.
+  static String _windowLabel(MissionModel m) {
+    final s = m.startsAt;
+    final e = m.endsAt;
+    if (s != null && e != null) return '${_stamp(s)} → ${_stamp(e)}';
+    if (e != null) return 'Ends ${_stamp(e)}';
+    if (s != null) return 'Starts ${_stamp(s)}';
+    return '';
+  }
+
+  static const _months = [
+    'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+    'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+  ];
+
+  /// Local-time stamp. `MissionModel` already converts the UTC column
+  /// to local on parse, so no shifting happens here.
+  static String _stamp(DateTime d) {
+    final hour12 = d.hour % 12 == 0 ? 12 : d.hour % 12;
+    final mm = d.minute.toString().padLeft(2, '0');
+    final ampm = d.hour < 12 ? 'AM' : 'PM';
+    return '${d.day} ${_months[d.month - 1]}, $hour12:$mm $ampm';
   }
 
   IconData _categoryIcon(MissionCategory cat) => switch (cat) {

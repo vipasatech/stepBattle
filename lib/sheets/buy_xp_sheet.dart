@@ -8,6 +8,7 @@ import '../config/purchases.dart';
 import '../providers/auth_provider.dart';
 import '../providers/currency_provider.dart';
 import '../providers/payment_provider_provider.dart';
+import '../services/apple_iap_service.dart';
 import '../services/razorpay_service.dart';
 import '../services/stripe_service.dart';
 import '../utils/network_errors.dart';
@@ -42,6 +43,58 @@ class BuyXpSheet extends ConsumerStatefulWidget {
 class _BuyXpSheetState extends ConsumerState<BuyXpSheet> {
   /// Preset packs (in INR / XP — they're equal so one int per pack works).
   static const _packs = [100, 500, 1000, 2500, 5000, 10000];
+
+  /// The packs to actually offer, for a given rail.
+  ///
+  /// Razorpay and Stripe always get the full [_packs] catalog — their
+  /// amounts are validated server-side against our own pricing, so any
+  /// listed amount is purchasable. **Nothing about those rails changes.**
+  ///
+  /// Apple is different: every purchasable amount must exist as a
+  /// product in App Store Connect, those products are created by hand
+  /// one at a time, and the set may legitimately be a subset of
+  /// [_packs] — as it is at launch, with only 100 / 500 / 1,000
+  /// created. A pack with no product would otherwise render a tile
+  /// priced from `lib/config/pricing.dart`, a figure Apple will never
+  /// charge, and fail with "not available from the App Store yet" the
+  /// moment it is tapped.
+  ///
+  /// Deriving from [AppleIapService.products] rather than a second
+  /// hardcoded list means creating a product in App Store Connect
+  /// makes its tile appear with no code change, and removing one makes
+  /// it vanish. There is nothing to keep in sync.
+  ///
+  /// The `isNotEmpty` guard separates "the store says these exist" from
+  /// "the query hasn't finished, or failed". `init()` is fired
+  /// unawaited at app start (`app.dart:45`), so a cold boot or dead
+  /// network can reach here with nothing loaded — and an empty grid is
+  /// a worse failure than optimistic tiles, because the user is left
+  /// with no way to buy anything at all.
+  List<int> _visiblePacks(PaymentProvider provider, AppleIapService? iap) {
+    // Deliberately untyped: `ProductDetails` lives in `in_app_purchase`,
+    // which this sheet has no other reason to import.
+    final catalog = iap?.products;
+    if (provider != PaymentProvider.apple ||
+        catalog == null ||
+        catalog.isEmpty) {
+      return _packs;
+    }
+    final available = _packs
+        .where((a) => catalog.containsKey(AppleProducts.xpByAmount[a]))
+        .toList(growable: false);
+    // Everything filtered out means the catalog loaded but matched
+    // nothing we know about — a config mismatch, not an empty store.
+    // Fall back rather than render a dead sheet.
+    return available.isEmpty ? _packs : available;
+  }
+
+  /// [_selected] clamped onto a pack that is actually purchasable.
+  ///
+  /// Only ever moves on the Apple rail, and only when the App Store
+  /// omits the selected amount. Without it the CTA would quote a price
+  /// for one pack while [_pay] charged for another.
+  int _effectiveSelected(List<int> packs) =>
+      packs.contains(_selected) || packs.isEmpty ? _selected : packs.first;
 
   /// Hard server-side cap on `amount_inr` — mirrors the Edge Function's
   /// validation (1 â‰¤ amount â‰¤ 100,000). The custom-input field is
@@ -146,31 +199,67 @@ class _BuyXpSheetState extends ConsumerState<BuyXpSheet> {
       // change; the server-side Edge Functions for both stay alive so
       // in-flight purchases on old clients continue to settle.
       final provider = ref.read(paymentProviderProvider);
+      // Exhaustive switch — no `default`, no `_`. That is deliberate:
+      // it is what makes the analyzer fail the build if a fourth rail
+      // is ever added without a checkout, and on iOS a missed rail
+      // means a Razorpay checkout inside the binary, which is an App
+      // Store guideline 3.1.1 rejection.
       final bool ok;
-      if (provider == PaymentProvider.stripe) {
-        final currency = ref.read(selectedCurrencyProvider);
-        ok = await ref.read(stripeServiceProvider).startPurchase(
-              xpAmount: _selected,
-              currency: currency,
-              userId: me.userId,
-              userEmail: me.email,
-              userName: me.displayName,
-            );
-      } else {
-        // Razorpay path — India-native, INR-only.
-        // 1. Edge Function `razorpay_create_order` creates a server-side
-        //    order (returns order_id).
-        // 2. We launch the Razorpay checkout with that order_id.
-        // 3. On success Razorpay calls our Edge Function `razorpay_verify`
-        //    with the signature; verify_signature() + credit_user_xp()
-        //    finalize the credit.
-        ok = await ref.read(razorpayServiceProvider).startPurchase(
-              amountInr: _selected,
-              xpAmount: _selected,
-              userId: me.userId,
-              userEmail: me.email,
-              userName: me.displayName,
-            );
+      switch (provider) {
+        case PaymentProvider.stripe:
+          final currency = ref.read(selectedCurrencyProvider);
+          ok = await ref.read(stripeServiceProvider).startPurchase(
+                xpAmount: _selected,
+                currency: currency,
+                userId: me.userId,
+                userEmail: me.email,
+                userName: me.displayName,
+              );
+
+        case PaymentProvider.razorpay:
+          // Razorpay path — India-native, INR-only.
+          // 1. Edge Function `razorpay_create_order` creates a server-side
+          //    order (returns order_id).
+          // 2. We launch the Razorpay checkout with that order_id.
+          // 3. On success Razorpay calls our Edge Function `razorpay_verify`
+          //    with the signature; verify_signature() + credit_user_xp()
+          //    finalize the credit.
+          ok = await ref.read(razorpayServiceProvider).startPurchase(
+                amountInr: _selected,
+                xpAmount: _selected,
+                userId: me.userId,
+                userEmail: me.email,
+                userName: me.displayName,
+              );
+
+        case PaymentProvider.apple:
+          // Apple path. No server-side order is created first — the
+          // purchase happens entirely on-device and `apple_iap_verify`
+          // learns about it afterwards from the transaction id. See
+          // AppleIapService for why nothing here sends a receipt.
+          // Charge exactly what the CTA quoted. On this rail the
+          // offered set is the App Store's, not [_packs], so the
+          // selection has to be clamped the same way build() clamps
+          // it — otherwise a trimmed catalog would show one price and
+          // bill a different product.
+          final iap = ref.read(appleIapServiceProvider);
+          final amount = _effectiveSelected(
+              _visiblePacks(PaymentProvider.apple, iap));
+          final outcome = await iap.buyXp(amount);
+          ok = outcome.isSuccess;
+          if (!ok && mounted) {
+            setState(() {
+              _processing = false;
+              // A cancel is not an error and gets the same quiet
+              // treatment as the other rails. Pending (Ask to Buy) and
+              // real failures carry their own message.
+              _error = switch (outcome.result) {
+                IapResult.cancelled => 'Payment cancelled.',
+                _ => outcome.message ?? 'Payment could not be completed.',
+              };
+            });
+            return;
+          }
       }
       if (ok) {
         // Refresh the profile so the badge reflects the new balance,
@@ -262,14 +351,58 @@ class _BuyXpSheetState extends ConsumerState<BuyXpSheet> {
     final paymentProvider = ref.watch(paymentProviderProvider);
     final currency = ref.watch(selectedCurrencyProvider);
     // Stripe uses fixed tiers with server-side price validation; custom
-    // amount doesn't fit that model. Only shown on the Razorpay path.
+    // amount doesn't fit that model. Apple is stricter still — every
+    // purchasable amount must be a product registered in App Store
+    // Connect, so an arbitrary number is impossible by construction.
+    // Only the Razorpay path can take a free-form amount.
     final showCustomInput = paymentProvider == PaymentProvider.razorpay;
+
+    // On the Apple rail, prices come from the App Store rather than
+    // lib/config/pricing.dart. Apple sets the charged amount per
+    // storefront, inclusive of local tax, and showing a figure the
+    // store does not charge is both a review risk and wrong for any
+    // buyer outside India.
+    final appleIap = paymentProvider == PaymentProvider.apple
+        ? ref.read(appleIapServiceProvider)
+        : null;
+
+    // Which packs to render. See [_visiblePacks].
+    //
+    // `_packs` is the full catalog and is what Razorpay and Stripe
+    // always show — untouched. On the Apple rail the real catalog is
+    // whatever App Store Connect actually returned, which may be a
+    // subset: products are created by hand, one at a time, and a pack
+    // that has no product yet would otherwise render a tile priced
+    // from `lib/config/pricing.dart` — a figure Apple will never
+    // charge — that errors with "not available from the App Store yet"
+    // the moment it's tapped.
+    //
+    // Deriving the list from `products` instead of a second hardcoded
+    // constant means adding a pack in App Store Connect makes it
+    // appear with no code change, and removing one makes it vanish.
+    // Nothing to keep in sync.
+    //
+    // The `isNotEmpty` guard distinguishes "the store says these three
+    // exist" from "the query hasn't finished, or failed". `init()` is
+    // fired unawaited at app start (app.dart:45), so a cold boot or a
+    // dead network can land here with nothing loaded — and an empty
+    // grid is a worse failure than optimistic tiles, because the user
+    // sees no way to buy anything at all.
+    final packs = _visiblePacks(paymentProvider, appleIap);
+    final selected = _effectiveSelected(packs);
+
     // Subtitle changes per provider — Razorpay is INR-only, Stripe
     // shows the active currency so the user sees which region they're
-    // being priced in.
-    final subtitle = paymentProvider == PaymentProvider.razorpay
-        ? '₹1 = 1 XP · current balance ${_fmt(balance)} XP'
-        : 'Prices in ${currency.code} · current balance ${_fmt(balance)} XP';
+    // being priced in, and Apple names the store because the charge
+    // appears on the user's Apple account, not their card.
+    final subtitle = switch (paymentProvider) {
+      PaymentProvider.razorpay =>
+        '₹1 = 1 XP · current balance ${_fmt(balance)} XP',
+      PaymentProvider.stripe =>
+        'Prices in ${currency.code} · current balance ${_fmt(balance)} XP',
+      PaymentProvider.apple =>
+        'Billed to your Apple account · balance ${_fmt(balance)} XP',
+    };
     // Pull ColorScheme from the actual resolved theme rather than
     // AppColors.* — inside a bottom sheet the AppColors global-brightness
     // flag can go stale (see [AppColors.updateBrightness] docs), and
@@ -350,17 +483,25 @@ class _BuyXpSheetState extends ConsumerState<BuyXpSheet> {
                       crossAxisSpacing: 10,
                       childAspectRatio: 1.8,
                     ),
-                    itemCount: _packs.length,
+                    itemCount: packs.length,
                     itemBuilder: (_, i) => _PackTile(
-                      amount: _packs[i],
+                      amount: packs[i],
                       currency: currency,
+                      // Non-null only on the Apple rail. When the App
+                      // Store hasn't returned this product yet (common
+                      // before the Paid Applications Agreement clears)
+                      // it stays null and the tile falls back to the
+                      // catalog price rather than rendering blank.
+                      applePrice: appleIap
+                          ?.products[AppleProducts.xpByAmount[packs[i]]]
+                          ?.price,
                       // The preset is "selected" only when the custom
                       // input is empty AND the amount matches — that
                       // way typing a custom value visually deselects
                       // the preset cards.
                       selected: (_customController.text.trim().isEmpty ||
                               !showCustomInput) &&
-                          _packs[i] == _selected,
+                          packs[i] == selected,
                       onTap: () => _pickPreset(_packs[i]),
                     ),
                   ),
@@ -520,7 +661,15 @@ class _BuyXpSheetState extends ConsumerState<BuyXpSheet> {
                             // a nudge back to a valid amount instead of
                             // showing a misleading "Pay ₹100" price.
                             ? 'Enter ₹$_minXp – ₹${_fmt(_maxXp)}'
-                            : _ctaLabel(paymentProvider, currency, _selected)),
+                            : _ctaLabel(
+                                paymentProvider,
+                                currency,
+                                selected,
+                                applePrice: appleIap
+                                    ?.products[
+                                        AppleProducts.xpByAmount[selected]]
+                                    ?.price,
+                              )),
                   ),
                 ),
               ),
@@ -545,15 +694,28 @@ class _BuyXpSheetState extends ConsumerState<BuyXpSheet> {
 
   /// CTA button label. Razorpay shows "Pay ₹NNN via Razorpay" using the
   /// custom-amount value. Stripe uses the tier's price in the active
-  /// currency (via the pricing catalog).
+  /// currency (via the pricing catalog). Apple uses the App Store's own
+  /// price string and deliberately does not name a gateway — the charge
+  /// lands on the user's Apple account, and naming anything else would
+  /// be both inaccurate and a steering risk.
   static String _ctaLabel(
-      PaymentProvider provider, PriceCurrency currency, int selected) {
-    if (provider == PaymentProvider.razorpay) {
-      return 'Pay ₹${_fmt(selected)} via Razorpay';
+    PaymentProvider provider,
+    PriceCurrency currency,
+    int selected, {
+    String? applePrice,
+  }) {
+    switch (provider) {
+      case PaymentProvider.razorpay:
+        return 'Pay ₹${_fmt(selected)} via Razorpay';
+      case PaymentProvider.stripe:
+        final tier = priceTierFor(selected);
+        if (tier == null) return 'Pay via Stripe';
+        return 'Pay ${currency.formatMinor(tier.minorFor(currency))} via Stripe';
+      case PaymentProvider.apple:
+        // Null while the product list is still loading, or when the
+        // product doesn't exist in App Store Connect yet.
+        return applePrice == null ? 'Continue' : 'Pay $applePrice';
     }
-    final tier = priceTierFor(selected);
-    if (tier == null) return 'Pay via Stripe';
-    return 'Pay ${currency.formatMinor(tier.minorFor(currency))} via Stripe';
   }
 }
 
@@ -562,11 +724,19 @@ class _PackTile extends StatelessWidget {
   final bool selected;
   final VoidCallback onTap;
   final PriceCurrency currency;
+
+  /// Apple's own localised, tax-inclusive price string, when this is
+  /// the Apple rail and the product has loaded. Takes precedence over
+  /// the local catalog because it is what the store will actually
+  /// charge.
+  final String? applePrice;
+
   const _PackTile({
     required this.amount,
     required this.currency,
     required this.selected,
     required this.onTap,
+    this.applePrice,
   });
 
   @override
@@ -576,9 +746,10 @@ class _PackTile extends StatelessWidget {
     // Falls back to ₹NNN if the tier isn't in the catalog (shouldn't
     // happen — the preset list matches the catalog exactly).
     final tier = priceTierFor(amount);
-    final priceLabel = tier != null
-        ? currency.formatMinor(tier.minorFor(currency))
-        : '₹${_fmt(amount)}';
+    final priceLabel = applePrice ??
+        (tier != null
+            ? currency.formatMinor(tier.minorFor(currency))
+            : '₹${_fmt(amount)}');
     return GestureDetector(
       onTap: onTap,
       child: AnimatedContainer(

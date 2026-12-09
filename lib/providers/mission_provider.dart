@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
@@ -79,6 +81,95 @@ final dailyMissionsProvider =
 final weeklyMissionsProvider =
     StreamProvider<List<MissionModel>>((ref) {
   return _streamMissionDefs(ref, MissionType.weekly);
+});
+
+// -----------------------------------------------------------------------------
+// Scheduling window (migration 0068)
+// -----------------------------------------------------------------------------
+
+/// Coarse wall clock, re-emitted every 30 s.
+///
+/// Exists because a mission's [MissionModel.isLiveAt] window can open
+/// or close while the app is already open and the `missions` realtime
+/// stream has nothing new to say — the row didn't change, time did.
+///
+/// 30 s, not 1 s: a tick can rebuild the Home featured deck, and nobody
+/// can tell a mission appeared 20 s late. The per-second countdown on
+/// the card is a separate, local ticker inside `MissionCountdown` — it
+/// repaints one `Text`, not a list.
+///
+/// Only ever subscribed via [_liveMissionWindowProvider], which doesn't
+/// touch it unless some mission actually has a window. With no
+/// scheduled missions this provider is never initialised and no timer
+/// exists — see that provider's note.
+final missionClockProvider = StreamProvider<DateTime>((ref) {
+  return Stream<DateTime>.periodic(
+    const Duration(seconds: 30),
+    (_) => DateTime.now(),
+  );
+});
+
+/// Signature of *which* missions are currently inside their window.
+///
+/// This is the throttle that keeps mission scheduling free for the
+/// users who have none. Two things it does:
+///
+/// 1. **No windows anywhere → no clock at all.** If every mission has
+///    `starts_at == null && ends_at == null` (the state of the catalog
+///    before an admin schedules anything, and the state it will stay
+///    in most of the time) this returns early WITHOUT watching
+///    [missionClockProvider]. An unwatched provider is never
+///    initialised, so no periodic timer is ever created. Scheduling
+///    costs nothing until it's used.
+///
+/// 2. **Windows exist → rebuild only on a boundary crossing.** The
+///    return value is a plain `String`, so Riverpod's `==` check means
+///    downstream providers are notified when the live *set* changes,
+///    not merely because the clock moved. Without this, every 30 s tick
+///    would hand the Home deck a fresh `List` instance (never `==` to
+///    the last one) and rebuild it forever, all day, for everyone.
+final _liveMissionWindowProvider = Provider<String>((ref) {
+  final daily = ref.watch(dailyMissionsProvider).valueOrNull ?? const [];
+  final weekly = ref.watch(weeklyMissionsProvider).valueOrNull ?? const [];
+
+  final anyScheduled = daily.followedBy(weekly).any(
+        (m) => m.startsAt != null || m.endsAt != null,
+      );
+  if (!anyScheduled) return '*';
+
+  final now = ref.watch(missionClockProvider).valueOrNull ?? DateTime.now();
+  final live = <String>[
+    for (final m in daily)
+      if (m.isLiveAt(now)) 'd:${m.missionId}',
+    for (final m in weekly)
+      if (m.isLiveAt(now)) 'w:${m.missionId}',
+  ];
+  return live.join('|');
+});
+
+/// Daily missions filtered to those inside their scheduling window.
+///
+/// This — not [dailyMissionsProvider] — is what UI and stats should
+/// read. The raw provider stays unfiltered on purpose: it is the
+/// cache-primed realtime source, and the pull-to-refresh handlers in
+/// `home_screen` / `missions_page` invalidate it to refetch the whole
+/// catalog. Filtering there would mean a refresh couldn't see a
+/// mission that is scheduled but not yet live.
+final liveDailyMissionsProvider = Provider<List<MissionModel>>((ref) {
+  // Watched for the boundary-crossing signal only; the value is
+  // unused. Catalog edits come through the second watch below.
+  ref.watch(_liveMissionWindowProvider);
+  final all = ref.watch(dailyMissionsProvider).valueOrNull ?? const [];
+  final now = DateTime.now();
+  return all.where((m) => m.isLiveAt(now)).toList(growable: false);
+});
+
+/// Weekly missions filtered to those inside their scheduling window.
+final liveWeeklyMissionsProvider = Provider<List<MissionModel>>((ref) {
+  ref.watch(_liveMissionWindowProvider);
+  final all = ref.watch(weeklyMissionsProvider).valueOrNull ?? const [];
+  final now = DateTime.now();
+  return all.where((m) => m.isLiveAt(now)).toList(growable: false);
 });
 
 /// Realtime stream of mission definitions for the given [type],
@@ -186,8 +277,10 @@ class HomeMissionEntry {
 /// bucket.
 final homeHighlightedMissionsProvider =
     Provider<List<HomeMissionEntry>>((ref) {
-  final daily = ref.watch(dailyMissionsProvider).valueOrNull ?? const [];
-  final weekly = ref.watch(weeklyMissionsProvider).valueOrNull ?? const [];
+  // Live-filtered: a mission outside its [starts_at, ends_at) window
+  // must not take a slot in the deck.
+  final daily = ref.watch(liveDailyMissionsProvider);
+  final weekly = ref.watch(liveWeeklyMissionsProvider);
   final dailyProgress =
       ref.watch(dailyProgressProvider).valueOrNull ?? const [];
   final weeklyProgress =
@@ -219,8 +312,10 @@ final homeHighlightedMissionsProvider =
 /// per open — no queue.
 final missionPosterCandidatesProvider =
     Provider<List<MissionModel>>((ref) {
-  final daily = ref.watch(dailyMissionsProvider).valueOrNull ?? const [];
-  final weekly = ref.watch(weeklyMissionsProvider).valueOrNull ?? const [];
+  // Live-filtered — a poster for a mission that hasn't started yet (or
+  // has already ended) must not take over the screen on app open.
+  final daily = ref.watch(liveDailyMissionsProvider);
+  final weekly = ref.watch(liveWeeklyMissionsProvider);
   final dailyProgress =
       ref.watch(dailyProgressProvider).valueOrNull ?? const [];
   final weeklyProgress =

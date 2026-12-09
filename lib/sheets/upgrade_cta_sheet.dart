@@ -8,8 +8,10 @@ import '../config/colors.dart';
 import '../config/purchases.dart';
 import '../models/subscription_model.dart';
 import '../providers/auth_provider.dart';
+import '../providers/payment_provider_provider.dart';
 import '../providers/subscription_provider.dart';
 import '../providers/user_provider.dart';
+import '../services/apple_iap_service.dart';
 import '../services/razorpay_service.dart';
 
 /// Full subscription-plans sheet. Opens when the user taps a
@@ -182,6 +184,46 @@ class _UpgradeCtaSheetState extends ConsumerState<_UpgradeCtaSheet> {
   /// SDK has SMS-reader permission on Android → OTP auto-fills, so
   /// the "OTP never arrived at the web checkout" issue users hit
   /// on the previous web-hop is bypassed entirely.
+  /// Warns before starting an App Store subscription for someone who
+  /// already has an active plan. Returns true to proceed.
+  ///
+  /// Says nothing about where an existing subscription was bought and
+  /// points nowhere — naming or linking an external purchase path is
+  /// what guideline 3.1.1(a) forbids. Stating the user's own account
+  /// status is not steering.
+  Future<bool> _confirmIfAlreadySubscribed() async {
+    final sub = ref.read(subscriptionProvider);
+    final expiry = sub.expiresAt;
+    final active = sub.tier != SubscriptionTier.basic &&
+        expiry != null &&
+        expiry.isAfter(DateTime.now());
+    if (!active) return true;
+
+    final until = DateFormat('d MMM yyyy').format(expiry);
+    final proceed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('You already have a plan'),
+        content: Text(
+          'Your current plan runs until $until. Continuing starts a new '
+          'App Store subscription, billed separately from any plan you '
+          'already have.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('Continue'),
+          ),
+        ],
+      ),
+    );
+    return proceed ?? false;
+  }
+
   Future<void> _startNativeCheckout(SubscriptionTier tier) async {
     final uid = ref.read(authStateProvider).valueOrNull?.id;
     if (uid == null || uid.isEmpty) {
@@ -196,14 +238,65 @@ class _UpgradeCtaSheetState extends ConsumerState<_UpgradeCtaSheet> {
     setState(() => _busy = true);
     bool granted = false;
     try {
-      granted =
-          await ref.read(razorpayServiceProvider).startSubscription(
+      final period = _yearly ? 'yearly' : 'monthly';
+      // Exhaustive switch for the same reason as buy_xp_sheet: a rail
+      // without a case is a compile error rather than a Razorpay
+      // checkout shipped inside an iOS binary.
+      switch (ref.read(paymentProviderProvider)) {
+        case PaymentProvider.razorpay:
+        case PaymentProvider.stripe:
+          // Subscriptions have only ever gone through Razorpay —
+          // `subscription_orders.provider` accepts 'razorpay' and
+          // 'apple' and nothing else. Stripe shares this arm because
+          // the Stripe rail sells XP only; there is no Stripe
+          // subscription path to route to.
+          granted = await ref.read(razorpayServiceProvider).startSubscription(
                 tier: tier.wire,
-                period: _yearly ? 'yearly' : 'monthly',
+                period: period,
                 userId: uid,
                 userEmail: profile?.email,
                 userName: profile?.friendlyName,
               );
+
+        case PaymentProvider.apple:
+          // Double-subscribe guard.
+          //
+          // `apple_iap_verify` refuses to downgrade someone who already
+          // holds a longer or higher entitlement, but by the time it
+          // runs Apple has taken the money and only Apple can give it
+          // back. The only place a double charge can actually be
+          // prevented is here, before StoreKit opens.
+          //
+          // A confirmation rather than a block, deliberately: an Apple
+          // subscriber upgrading Pro → Max is also "already
+          // subscribed", and blocking them would refuse a legitimate
+          // upgrade that Apple itself prorates correctly. Asking costs
+          // one tap and cannot produce a wrong outcome.
+          if (!await _confirmIfAlreadySubscribed()) {
+            if (mounted) setState(() => _busy = false);
+            return;
+          }
+          final outcome =
+              await ref.read(appleIapServiceProvider).buySubscription(
+                    tier: tier.wire,
+                    period: period,
+                  );
+          granted = outcome.isSuccess;
+          // Cancel stays silent, matching the Razorpay arm where a
+          // cancel returns false without an exception and leaves the
+          // sheet open. Anything else gets its message surfaced.
+          if (!granted &&
+              outcome.result != IapResult.cancelled &&
+              outcome.message != null &&
+              mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                content: Text(outcome.message!),
+                duration: const Duration(seconds: 5),
+              ),
+            );
+          }
+      }
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -448,39 +541,60 @@ class _UpgradeCtaSheetState extends ConsumerState<_UpgradeCtaSheet> {
               ],
               const SizedBox(height: 24),
               Text(
-                'Payments are processed by Razorpay right here in the '
-                'app. Card OTPs auto-fill from SMS.',
+                Purchases.appleRail
+                    ? 'Billed to your Apple account. Manage or cancel '
+                        'any time in Settings.'
+                    : 'Payments are processed by Razorpay right here in '
+                        'the app. Card OTPs auto-fill from SMS.',
                 textAlign: TextAlign.center,
                 style: theme.textTheme.bodySmall?.copyWith(
                   color: scheme.onSurfaceVariant,
                 ),
               ),
-              const SizedBox(height: 8),
-              // Web-checkout fallback for users on devices where the
-              // native SDK misbehaves (rare, but non-zero). Opens the
-              // same stepbattle.fit/upgrade page the pre-2026-08-30
-              // primary flow used.
-              Center(
-                child: TextButton(
-                  onPressed: _busy ? null : _launchWebCheckout,
-                  style: TextButton.styleFrom(
-                    padding: const EdgeInsets.symmetric(
-                        horizontal: 12, vertical: 8),
-                    minimumSize: Size.zero,
-                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                    foregroundColor: AppColors.primary,
-                  ),
-                  child: Text(
-                    'Prefer the browser? Pay on our website ↗',
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: AppColors.primary,
-                      fontWeight: FontWeight.w700,
-                      decoration: TextDecoration.underline,
-                      decorationColor: AppColors.primary,
+
+              // ---- Web-checkout fallback — ANDROID ONLY. ----
+              //
+              // Opens stepbattle.fit/upgrade in the browser, preserved
+              // for the rare device where the native Razorpay SDK
+              // misbehaves.
+              //
+              // It must NEVER render on iOS. Pointing an iOS user at an
+              // external purchase page is anti-steering under App Store
+              // guideline 3.1.1(a), which is only permitted with an
+              // External Purchase Link entitlement — available in a
+              // handful of storefronts, none of them India, which is
+              // where our users are. A single visible link here is a
+              // rejection.
+              //
+              // This was invisible on iOS for free until 2026-11-24,
+              // because the whole sheet was swapped for
+              // _FreePlanLimitSheet whenever purchases were disabled.
+              // Enabling Apple IAP removed that cover, so the gate is
+              // now explicit and has to stay.
+              if (!Purchases.appleRail) ...[
+                const SizedBox(height: 8),
+                Center(
+                  child: TextButton(
+                    onPressed: _busy ? null : _launchWebCheckout,
+                    style: TextButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 12, vertical: 8),
+                      minimumSize: Size.zero,
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      foregroundColor: AppColors.primary,
+                    ),
+                    child: Text(
+                      'Prefer the browser? Pay on our website ↗',
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: AppColors.primary,
+                        fontWeight: FontWeight.w700,
+                        decoration: TextDecoration.underline,
+                        decorationColor: AppColors.primary,
+                      ),
                     ),
                   ),
                 ),
-              ),
+              ],
             ],
           ),
         );

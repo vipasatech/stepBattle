@@ -34,6 +34,7 @@ import '../../services/alarm_wake_scheduler.dart';
 import '../../services/step_source_aggregator.dart';
 import '../../utils/app_logger.dart';
 import '../../utils/hive_lifecycle.dart';
+import '../../widgets/app_icon.dart';
 import '../../widgets/coming_soon_sheet.dart';
 import '../../widgets/battle_invite_toast_host.dart';
 import '../../widgets/friend_request_toast_host.dart';
@@ -1010,8 +1011,7 @@ class _BottomNavBar extends StatelessWidget {
         branchIndex: _kRanks,
       ),
       _PillItem(
-        icon: Icons.directions_run_outlined,
-        activeIcon: Icons.directions_run,
+        iconAsset: AppIconAsset.run,
         label: 'Track',
         branchIndex: _kTrack,
         liveDot: trackActive,
@@ -1117,18 +1117,29 @@ class _BottomNavBar extends StatelessWidget {
 
 /// Descriptor for one item in the unified pill nav.
 class _PillItem {
-  final IconData icon;
-  final IconData activeIcon;
+  final IconData? icon;
+  final IconData? activeIcon;
+
+  /// Custom PNG glyph from `assets/icons/`. When set it replaces
+  /// [icon] / [activeIcon] entirely — there is one artwork, and the
+  /// active state is carried by colour alone (same as the Battles tab,
+  /// which already uses one MdiIcon for both states).
+  final AppIconAsset? iconAsset;
+
   final String label;
   final int branchIndex;
   final bool liveDot;
   const _PillItem({
-    required this.icon,
-    required this.activeIcon,
+    this.icon,
+    this.activeIcon,
+    this.iconAsset,
     required this.label,
     required this.branchIndex,
     this.liveDot = false,
-  });
+  }) : assert(
+          iconAsset != null || (icon != null && activeIcon != null),
+          'a tab needs either an iconAsset or both icon and activeIcon',
+        );
 }
 
 /// One tap cell inside the unified pill. Renders the icon at the
@@ -1214,12 +1225,23 @@ class _NavCellState extends State<_NavCell>
                   // Key on (branchIndex, isActive). Icon SIZE changes
                   // from the scroll-responsive interpolation must NOT
                   // trigger a crossfade — only active-state flips do.
-                  child: Icon(
-                    widget.isActive ? widget.item.activeIcon : widget.item.icon,
-                    key: ValueKey('${widget.item.branchIndex}_${widget.isActive}'),
-                    color: widget.isActive ? activeFg : inactiveFg,
-                    size: widget.iconSize,
-                  ),
+                  child: widget.item.iconAsset != null
+                      ? AppIcon(
+                          widget.item.iconAsset!,
+                          key: ValueKey(
+                              '${widget.item.branchIndex}_${widget.isActive}'),
+                          color: widget.isActive ? activeFg : inactiveFg,
+                          size: widget.iconSize,
+                        )
+                      : Icon(
+                          widget.isActive
+                              ? widget.item.activeIcon
+                              : widget.item.icon,
+                          key: ValueKey(
+                              '${widget.item.branchIndex}_${widget.isActive}'),
+                          color: widget.isActive ? activeFg : inactiveFg,
+                          size: widget.iconSize,
+                        ),
                 ),
                 if (widget.item.liveDot)
                   Positioned(

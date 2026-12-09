@@ -14,8 +14,10 @@ import 'package:url_launcher/url_launcher.dart';
 import '../../config/motion.dart';
 
 import '../../config/colors.dart';
+import '../../config/purchases.dart';
 import '../../features/onboarding_tour/tour_controller.dart';
 import '../../providers/auth_provider.dart';
+import '../../services/apple_iap_service.dart';
 import '../../providers/theme_mode_provider.dart';
 import '../../providers/user_provider.dart';
 import '../../sheets/change_email_sheet.dart';
@@ -23,6 +25,7 @@ import '../../sheets/delete_account_sheet.dart';
 import '../../sheets/device_connect_prompt_sheet.dart';
 import '../../sheets/edit_phone_sheet.dart';
 import '../../sheets/edit_survey_sheet.dart';
+import '../../sheets/icon_credits_sheet.dart';
 import '../../sheets/redeem_referral_sheet.dart';
 import '../../sheets/set_home_sheet.dart';
 import '../profile/widgets/subscription_section.dart';
@@ -177,11 +180,30 @@ class SettingsScreen extends ConsumerWidget {
 
           _SettingsGroup(
             title: 'Subscription',
-            children: const [
-              Padding(
+            children: [
+              const Padding(
                 padding: EdgeInsets.fromLTRB(16, 12, 16, 12),
                 child: SubscriptionSection(),
               ),
+              // Restore Purchases — iOS only, and required there.
+              // App Store guideline 3.1.1 obliges any app selling
+              // subscriptions to provide a restore path, so a reviewer
+              // will look for this. It is also the genuine fix for a
+              // reinstall or a new device: restored transactions come
+              // back through the same purchase stream and the same
+              // apple_iap_verify call, which re-applies the profile
+              // grant rather than returning early on a replay.
+              //
+              // Deliberately absent on Android: there is nothing to
+              // restore, because Razorpay entitlements live on the
+              // server profile and follow the account already.
+              if (Purchases.appleRail)
+                _SettingsRow(
+                  icon: Icons.restore,
+                  title: 'Restore purchases',
+                  subtitle: 'Recover a subscription bought on this Apple ID',
+                  onTap: () => _restorePurchases(context, ref),
+                ),
             ],
           ),
 
@@ -427,6 +449,19 @@ class SettingsScreen extends ConsumerWidget {
                   mode: LaunchMode.externalApplication,
                 ),
               ),
+              // Flaticon's free licence requires a visible, in-product
+              // credit — a line in the repo doesn't satisfy it.
+              _SettingsRow(
+                icon: Icons.brush_outlined,
+                title: 'Icon credits',
+                subtitle: 'Artwork from Flaticon',
+                onTap: () => showModalBottomSheet<void>(
+                  context: context,
+                  isScrollControlled: true,
+                  backgroundColor: Colors.transparent,
+                  builder: (_) => const IconCreditsSheet(),
+                ),
+              ),
               _SettingsRow(
                 icon: Icons.privacy_tip_outlined,
                 title: 'Privacy policy',
@@ -479,6 +514,42 @@ class SettingsScreen extends ConsumerWidget {
             curve: Motion.curves.standard,
           ),
     );
+  }
+
+  /// Asks StoreKit to re-deliver past subscription purchases.
+  ///
+  /// The restored transactions arrive asynchronously on
+  /// [AppleIapService]'s purchase stream and verify themselves, so
+  /// there is nothing to await here for correctness — the entitlement
+  /// lands whether or not this screen is still on top. The snackbar
+  /// exists only so the tap doesn't feel inert.
+  ///
+  /// Nothing is promised about the outcome, because "restore" with no
+  /// prior purchase is a perfectly normal result and shouldn't read as
+  /// a failure.
+  static Future<void> _restorePurchases(
+      BuildContext context, WidgetRef ref) async {
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      await ref.read(appleIapServiceProvider).restore();
+      messenger.showSnackBar(
+        const SnackBar(
+          content: Text(
+              'Checked your Apple ID. Any active subscription will apply '
+              'in a moment.'),
+          behavior: SnackBarBehavior.floating,
+          duration: Duration(seconds: 4),
+        ),
+      );
+    } catch (e) {
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text("Couldn't reach the App Store. ($e)"),
+          behavior: SnackBarBehavior.floating,
+          duration: const Duration(seconds: 4),
+        ),
+      );
+    }
   }
 
   static Future<void> _copy(BuildContext context, String value) async {

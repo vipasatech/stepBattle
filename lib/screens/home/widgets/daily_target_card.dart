@@ -10,6 +10,7 @@ import '../../../providers/mission_provider.dart';
 import '../../../providers/step_provider.dart';
 import '../../../services/goal_formula.dart';
 import '../../../services/streak_celebration_bus.dart';
+import '../../../widgets/app_icon.dart';
 import '../../../sheets/set_goal_sheet.dart';
 import '../../../widgets/premium_card.dart';
 
@@ -145,15 +146,22 @@ class _DailyTargetCardState extends ConsumerState<DailyTargetCard> {
                             : AppColors.primary.withValues(alpha: 0.15),
                         borderRadius: BorderRadius.circular(10),
                       ),
-                      child: Icon(
-                        reached
-                            ? Icons.check_circle_outline
-                            : Icons.directions_walk,
-                        color: reached
-                            ? AppColors.success
-                            : AppColors.primary,
-                        size: 22,
-                      ),
+                      // Same mission glyph as the Featured card — one
+                      // icon for "mission" across the app. The reached
+                      // state keeps Material's check: that's a status
+                      // signal, not a mission label, and swapping it
+                      // for the target would lose the "done" read.
+                      child: reached
+                          ? Icon(
+                              Icons.check_circle_outline,
+                              color: AppColors.success,
+                              size: 22,
+                            )
+                          : AppIcon(
+                              AppIconAsset.mission,
+                              color: AppColors.primary,
+                              size: 22,
+                            ),
                     ),
                     const SizedBox(width: 12),
                     Expanded(

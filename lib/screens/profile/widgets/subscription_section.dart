@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:intl/intl.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../../../config/colors.dart';
 import '../../../config/purchases.dart';
@@ -265,10 +266,36 @@ class _SubscriptionSectionState
     // and manages the subscription from the platform they bought it on.
     // See [Purchases].
     if (!Purchases.enabled) return const SizedBox.shrink();
+
+    // On iOS, managing an existing subscription has to happen on
+    // Apple's own surface — Apple requires it, and our sheet's
+    // management path is Razorpay-shaped, so it would be both
+    // non-compliant and simply wrong. Buying a NEW subscription still
+    // goes through our sheet, because that runs Apple IAP.
+    //
+    // Known rough edge: a user who subscribed on the web and is now
+    // looking at iOS gets sent to Apple's page, which will show no
+    // subscription. `profiles` doesn't record which provider sold the
+    // tier, and reading subscription_orders from a profile widget to
+    // find out isn't worth it. Apple subscribers — the overwhelming
+    // majority of iOS subscribers, since the web store is the only
+    // other way in — land correctly.
+    final isSubscribed = sub.tier != SubscriptionTier.basic;
+    final manageViaApple = Purchases.appleRail && isSubscribed;
+
     return SizedBox(
       width: double.infinity,
       child: FilledButton.icon(
-        onPressed: () => showUpgradeCtaSheet(context),
+        onPressed: () {
+          if (manageViaApple) {
+            launchUrl(
+              Uri.parse(Purchases.appleManageSubscriptionsUrl),
+              mode: LaunchMode.externalApplication,
+            );
+            return;
+          }
+          showUpgradeCtaSheet(context);
+        },
         icon: Icon(
           sub.tier == SubscriptionTier.basic
               ? Icons.rocket_launch
