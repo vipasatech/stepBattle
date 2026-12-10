@@ -50,6 +50,15 @@ class _CalendarPickerSheetState extends State<CalendarPickerSheet> {
   /// Apply — until then it's local state.
   late final Set<DateTime> _selected;
 
+  /// Attached to the current month's grid so it can be scrolled into
+  /// view once the sheet has laid out.
+  final GlobalKey _currentMonthKey = GlobalKey();
+
+  /// One-shot guard. The scroll must happen after the first layout, but
+  /// build() also re-runs on every date tap — without this, selecting a
+  /// day in the older month would yank the view back down.
+  bool _scrolledToCurrentMonth = false;
+
   @override
   void initState() {
     super.initState();
@@ -96,6 +105,33 @@ class _CalendarPickerSheetState extends State<CalendarPickerSheet> {
     Navigator.of(context).pop(list);
   }
 
+  /// Bring the current month into view on open.
+  ///
+  /// The 28-day window usually spans two months and [_monthsInWindow]
+  /// lists them oldest-first, so the current month — the one holding
+  /// today and most of the selectable days — starts below the fold.
+  /// Opening onto the previous month made the sheet look like it had
+  /// nothing selectable in it.
+  ///
+  /// Uses ensureVisible rather than a computed offset because a month
+  /// grid's height varies with how many week rows it needs (4–6), so
+  /// there is no fixed extent to jump to.
+  void _scrollCurrentMonthIntoView() {
+    if (_scrolledToCurrentMonth) return;
+    final ctx = _currentMonthKey.currentContext;
+    if (ctx == null) return;
+    _scrolledToCurrentMonth = true;
+    Scrollable.ensureVisible(
+      ctx,
+      // 0.0 = align the month's top edge with the top of the viewport,
+      // so it reads from its own header down.
+      alignment: 0.0,
+      // Instant: the sheet is still animating up, so this lands before
+      // anything is legible and the sheet simply opens already there.
+      duration: Duration.zero,
+    );
+  }
+
   /// Ordered list of month-first-day anchors covering every day inside
   /// [_windowStart] ↔ [_today] (either one or two months).
   List<DateTime> _monthsInWindow() {
@@ -114,6 +150,13 @@ class _CalendarPickerSheetState extends State<CalendarPickerSheet> {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final months = _monthsInWindow();
+    // After this frame lays the list out, put the current month on
+    // screen. No-op when the window sits inside a single month.
+    if (!_scrolledToCurrentMonth && months.length > 1) {
+      WidgetsBinding.instance.addPostFrameCallback(
+        (_) => _scrollCurrentMonthIntoView(),
+      );
+    }
     final maxReached = _selected.length >= maxSelect;
     final canApply = _selected.length >= minSelect;
 
@@ -173,6 +216,9 @@ class _CalendarPickerSheetState extends State<CalendarPickerSheet> {
                       const EdgeInsets.symmetric(horizontal: 20, vertical: 4),
                   itemCount: months.length,
                   itemBuilder: (_, i) => _MonthGrid(
+                    // months is oldest-first, so the last entry is the
+                    // current month — the one to scroll to.
+                    key: i == months.length - 1 ? _currentMonthKey : null,
                     month: months[i],
                     isInWindow: _isInWindow,
                     isSelected: _selected.contains,
@@ -208,6 +254,7 @@ class _MonthGrid extends StatelessWidget {
   final void Function(DateTime) onTap;
 
   const _MonthGrid({
+    super.key,
     required this.month,
     required this.isInWindow,
     required this.isSelected,
