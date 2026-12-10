@@ -17,15 +17,36 @@ class DualFillBar extends StatelessWidget {
   final int opponentSteps;
   final double height;
 
+  /// Strength of the two fills and the split marker, 0 → 1. Completed
+  /// battle cards pass a value below 1 so a finished bar can't out-shout
+  /// the live one sitting above it in the same list.
+  ///
+  /// Applied as alpha on each colour rather than as an [Opacity] wrapper
+  /// on purpose: `Opacity` allocates an offscreen buffer per card on
+  /// every scroll frame, which is the exact cost `_CompletedCard` was
+  /// rewritten to shed (see its class doc). Alpha on the colours is
+  /// free. The track stays at full strength — it's already a muted
+  /// surface token, and fading it would make the bar look unfinished
+  /// rather than past.
+  final double fade;
+
   const DualFillBar({
     super.key,
     required this.yourSteps,
     required this.opponentSteps,
     this.height = 14,
+    this.fade = 1.0,
   });
 
   @override
   Widget build(BuildContext context) {
+    // Establishes the Theme dependency that makes this rebuild on a
+    // light/dark toggle — every colour below comes from AppColors'
+    // static getters, which read a global brightness flag. Without it
+    // the bar keeps its old colours until the next touch event. Same
+    // bug PageDots had.
+    Theme.of(context);
+
     final total = yourSteps + opponentSteps;
     final radius = height / 2;
 
@@ -79,8 +100,11 @@ class DualFillBar extends StatelessWidget {
                   right: 0,
                   child: DecoratedBox(
                     decoration: BoxDecoration(
-                      gradient: const LinearGradient(
-                        colors: [Color(0xFFF59E0B), Color(0xFFFBBF24)],
+                      gradient: LinearGradient(
+                        colors: [
+                          const Color(0xFFF59E0B).withValues(alpha: fade),
+                          const Color(0xFFFBBF24).withValues(alpha: fade),
+                        ],
                       ),
                       borderRadius: amberRadius,
                     ),
@@ -98,7 +122,10 @@ class DualFillBar extends StatelessWidget {
                   child: DecoratedBox(
                     decoration: BoxDecoration(
                       gradient: LinearGradient(
-                        colors: [AppColors.primaryBrand, AppColors.primary],
+                        colors: [
+                          AppColors.primaryBrand.withValues(alpha: fade),
+                          AppColors.primary.withValues(alpha: fade),
+                        ],
                       ),
                       borderRadius: purpleRadius,
                     ),
@@ -118,11 +145,11 @@ class DualFillBar extends StatelessWidget {
                   width: 3,
                   child: DecoratedBox(
                     decoration: BoxDecoration(
-                      color: Colors.white,
+                      color: Colors.white.withValues(alpha: fade),
                       boxShadow: [
                         BoxShadow(
-                          color:
-                              AppColors.onSurface.withValues(alpha: 0.8),
+                          color: AppColors.onSurface
+                              .withValues(alpha: 0.8 * fade),
                           blurRadius: 4,
                         ),
                       ],

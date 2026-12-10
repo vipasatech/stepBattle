@@ -910,9 +910,30 @@ class _CompletedCard extends StatelessWidget {
                 ),
                 const SizedBox(height: 12),
               ] else ...[
-                // 1v1 completed: keep the compact "You: X · Opponent:
-                // Y" summary line + the frozen "filled" progress bar
-                // (visual sugar rather than a data-driven fill).
+                // 1v1 completed: the compact "You: X · Opponent: Y"
+                // summary line over the bar frozen at the split it
+                // finished on.
+                //
+                // That bar used to be a flat Container at 40 % primary
+                // — the comment here called it "visual sugar rather
+                // than a data-driven fill", and it was: a 70/30 win and
+                // a 30/70 loss drew the identical bar, so the one
+                // element that should carry the result carried nothing
+                // and the Won / Lost pill did all the work. Group and
+                // Team completed cards already render a real bar
+                // (MultiplayerStackedBar, same widget their active
+                // cards use), so 1v1 was the odd one out.
+                //
+                // Same DualFillBar the active card uses, with the same
+                // step counts that render the summary line directly
+                // above — no new data. 10 dp rather than the active
+                // card's 14: the 3 dp split marker reads heavy on a
+                // thin track, and the old 6 dp was thinner than the
+                // marker is wide. fade 0.7 keeps it inside the
+                // completed card's "past" treatment (soft intensity,
+                // 85 %-alpha accents) — at full strength a finished
+                // battle's bar is brighter than the live one above it
+                // in the same list, which inverts the hierarchy.
                 Text(
                   'You: ${_fmt(me?.currentSteps ?? 0)} · ${_shortName(opponent?.friendlyName, maxLen: 10)}: ${_fmt(opponent?.currentSteps ?? 0)}',
                   style: theme.textTheme.bodySmall?.copyWith(
@@ -922,12 +943,11 @@ class _CompletedCard extends StatelessWidget {
                   overflow: TextOverflow.ellipsis,
                 ),
                 const SizedBox(height: 12),
-                Container(
-                  height: 6,
-                  decoration: BoxDecoration(
-                    color: AppColors.primary.withValues(alpha: 0.4),
-                    borderRadius: BorderRadius.circular(4),
-                  ),
+                DualFillBar(
+                  yourSteps: me?.currentSteps ?? 0,
+                  opponentSteps: opponent?.currentSteps ?? 0,
+                  height: 10,
+                  fade: 0.7,
                 ),
                 const SizedBox(height: 12),
               ],
