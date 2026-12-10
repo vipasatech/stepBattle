@@ -375,6 +375,7 @@ final routerProvider = Provider<GoRouter>((ref) {
         pageBuilder: (context, state) => RouteTransitions.fadeThroughPage(
           key: state.pageKey,
           name: state.name,
+          swipeBack: false,
           child: const WelcomeScreen(),
         ),
       ),
@@ -389,6 +390,7 @@ final routerProvider = Provider<GoRouter>((ref) {
         pageBuilder: (context, state) => RouteTransitions.fadeThroughPage(
           key: state.pageKey,
           name: state.name,
+          swipeBack: false,
           child: LoginScreen(
             prefillEmail: state.uri.queryParameters['prefillEmail'],
           ),
@@ -400,6 +402,7 @@ final routerProvider = Provider<GoRouter>((ref) {
         pageBuilder: (context, state) => RouteTransitions.fadeThroughPage(
           key: state.pageKey,
           name: state.name,
+          swipeBack: false,
           child: const SignupScreen(),
         ),
       ),
@@ -415,12 +418,14 @@ final routerProvider = Provider<GoRouter>((ref) {
             return RouteTransitions.fadeThroughPage(
               key: state.pageKey,
               name: state.name,
+              swipeBack: false,
               child: const Scaffold(body: SizedBox.shrink()),
             );
           }
           return RouteTransitions.fadeThroughPage(
             key: state.pageKey,
             name: state.name,
+            swipeBack: false,
             child: EmailOtpVerifyScreen(email: email, mode: mode),
           );
         },
@@ -431,6 +436,7 @@ final routerProvider = Provider<GoRouter>((ref) {
         pageBuilder: (context, state) => RouteTransitions.fadeThroughPage(
           key: state.pageKey,
           name: state.name,
+          swipeBack: false,
           child: const OnboardingScreen(),
         ),
       ),
@@ -585,6 +591,7 @@ final routerProvider = Provider<GoRouter>((ref) {
         pageBuilder: (context, state) => RouteTransitions.scaleFadePage(
           key: state.pageKey,
           name: state.name,
+          swipeBack: false,
           child: const TrackLiveScreen(),
         ),
       ),
@@ -597,6 +604,7 @@ final routerProvider = Provider<GoRouter>((ref) {
         pageBuilder: (context, state) => RouteTransitions.sharedAxisYPage(
           key: state.pageKey,
           name: state.name,
+          swipeBack: false,
           child: const SaveActivityScreen(),
         ),
       ),
@@ -635,6 +643,7 @@ final routerProvider = Provider<GoRouter>((ref) {
         pageBuilder: (context, state) => RouteTransitions.sharedAxisYPage(
           key: state.pageKey,
           name: state.name,
+          swipeBack: false,
           child: EditSessionScreen(
             sessionId: state.pathParameters['id']!,
           ),

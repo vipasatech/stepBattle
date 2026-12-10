@@ -1,6 +1,7 @@
 # Swipe-Back Navigation — Impact Analysis
 
-**Status:** analysis only. No code written. Awaiting go-ahead.
+**Status:** implemented 2026-12-10. See §11 for what shipped and what
+changed from this analysis. Not yet tested on a device.
 **Date:** 2026-12-10
 **Branch:** `ios-iap-mission-schedule`
 **Ships in:** build 53 or later
@@ -49,7 +50,7 @@ scale-fade animations:
 | Transition | Used by |
 |---|---|
 | `fadeThroughPage` | `/welcome` `/login` `/signup` `/verify-otp` `/onboarding` `brand/:id` |
-| `sharedAxisYPage` | `/users/:userId` `/u/:code` `/missions` `/battle-status/:id` `/battles/completed` `/day-summary/:date` `/track/save` `/track/session/:id` `/track/history` `/track/session/:id/edit` `/profile` `/settings` `/profile/step-sources` `/profile/health-setup` `battles/pending` `battles/discover` |
+| `sharedAxisYPage` | `/users/:userId` `/u/:code` `/missions` `/battle-status/:id` `/battles/completed` `/day-summary/:date` `/track/save` `/track/session/:id` `/track/history` `/track/session/:id/edit` `/profile` `/settings` `/profile/step-sources` `/profile/health-setup` `battles/pending` `battles/discover` `clan/create-battle` `clan/join-battle` `clan/details` |
 | `scaleFadePage` | `/family` `/battle-ground/:id` `/team-lobby/:battleId` `/track/live` |
 
 So the gesture was dropped as a side effect of replacing the default
@@ -133,9 +134,11 @@ system back gesture, which already pops correctly.
 
 Everywhere else gets the gesture: `/users/:userId`, `/u/:code`,
 `/missions`, `/settings`, `/profile`, `/profile/step-sources`,
-`/profile/health-setup`, `/day-summary/:date`, `/battles/pending`,
-`/battles/discover`, `/battles/completed`, `/battle-status/:id`,
-`/track/history`, `/track/session/:id`, `/family`, `/battle-ground/:id`,
+`/profile/health-setup`, `/profile/health-setup/brand/:id`,
+`/day-summary/:date`, `/battles/pending`, `/battles/discover`,
+`/battles/completed`, `/battle-status/:id`, `/track/history`,
+`/track/session/:id`, `/clan/create-battle`, `/clan/join-battle`,
+`/clan/details`, `/family`, `/battle-ground/:id`,
 `/team-lobby/:battleId`.
 
 Two of those are worth a second look during testing rather than now:
@@ -150,7 +153,7 @@ but they are also the screens where an accidental exit is most annoying.
 | # | Risk | Severity | Mitigation |
 |---|---|---|---|
 | 1 | Driving the route controller by hand desyncs the Navigator — route popped visually but still on the stack, or vice versa | **Critical** | Bracket the drag with `navigator.didStartUserGesture()` / `didStopUserGesture()`, exactly as Cupertino's own controller does. Abandoning this pairing is how routes leak |
-| 2 | Every transition in §3 changes appearance | **Critical** | Non-negotiable: `RouteTransitions` is not edited. The detector wraps the child; the transition builders stay byte-identical. A test should assert the three builders are untouched |
+| 2 | Every transition in §3 changes appearance | **Critical** | The detector wraps the child; it does not replace any transition. One deliberate edit to `RouteTransitions` was needed after all — see §11.2 — but no push, no tap-back pop and no reduced-motion path changes. Four tests pin the exact curved value each builder produces, on both platforms |
 | 3 | Gesture fights a horizontal carousel / map pan | High | Edge-only start (§4.2) |
 | 4 | Back out of a live GPS run or an unsaved activity | High | §5 exclusions |
 | 5 | Back during sign-in strands the user against the redirect gate | High | §5 exclusions |
@@ -181,11 +184,13 @@ but they are also the screens where an accidental exit is most annoying.
 
 ## 8. Open questions
 
-1. **Interactive follow, or simple threshold?** §4.1 recommends
-   interactive. It is more code and carries risk #1. The threshold
-   version is maybe a fifth of the work and nearly zero risk, but feels
-   noticeably less native.
-2. **`/battle-ground/:id` and `/team-lobby/:battleId`** — in or out? §5.
+1. **Interactive follow, or simple threshold?** **Answered: interactive**,
+   per §4.1. Risk #1 is handled and tested; see §11.
+2. **`/battle-ground/:id` and `/team-lobby/:battleId`** — **Answered: in.**
+   Neither holds unsaved state, so an accidental back costs a re-entry and
+   nothing more, and they are exactly the "own world" screens an iOS user
+   reaches for the gesture on. Still the first place to look if the device
+   pass turns up a conflict with the arena's horizontal drags.
 3. **Android predictive back, for later.** `targetSdk` is 36 but
    `android:enableOnBackInvokedCallback` is not set in the manifest.
    Apps targeting SDK 35+ get predictive back by default on Android 15+,
@@ -222,13 +227,119 @@ but they are also the screens where an accidental exit is most annoying.
 
 ## 10. Suggested order
 
-1. Settle §8.1 and §8.2
-2. The gesture detector plus its disable conditions, behind an iOS check
-3. Wire it into the shared page builders, with an opt-out flag
-4. Mark the §5 exclusions
-5. Tests
-6. Device pass, including the "nothing moved" check on transitions
+1. ~~Settle §8.1 and §8.2~~ — §8
+2. ~~The gesture detector plus its disable conditions, behind an iOS
+   check~~ — `lib/config/swipe_back_page.dart`
+3. ~~Wire it into the shared page builders, with an opt-out flag~~ —
+   `lib/config/route_transitions.dart`
+4. ~~Mark the §5 exclusions~~ — `lib/config/routes.dart`
+5. ~~Tests~~ — `test/widget/swipe_back_test.dart`
+6. **Device pass**, including the "nothing moved" check on transitions —
+   §9, outstanding
 7. Build 53
 
-Steps 2–4 are contained: a new widget and one parameter threaded through
-`RouteTransitions`. No route's transition code changes.
+---
+
+## 11. What shipped
+
+### 11.1 Files
+
+| File | What |
+|---|---|
+| `lib/config/swipe_back_page.dart` | New. `SwipeBackPage` (a `CustomTransitionPage` subclass with one `swipeBack` flag), its route, `EdgeSwipeBackDetector`, `SwipeBackGestureController` |
+| `lib/config/route_transitions.dart` | Each helper now returns a `SwipeBackPage` and takes `swipeBack`. Plus the one behavioural change in §11.2 |
+| `lib/config/routes.dart` | `swipeBack: false` on the nine §5 call sites |
+| `test/widget/swipe_back_test.dart` | 13 tests |
+
+The route re-implements go_router's own (private)
+`_CustomTransitionPageRoute` getter for getter, so it behaves identically in
+every respect other than the gesture. The disable conditions are not
+re-derived: the detector asks Flutter's own `PageRoute.popGestureEnabled`,
+which already covers first-in-navigator, a vetoing `PopScope`, a fullscreen
+dialog, a transition mid-flight and a gesture already running. Decision 1
+therefore needs no code — a tab root has nothing to pop, so `isFirst` turns
+the gesture off by itself.
+
+Two placement details that are not obvious and will break the gesture
+silently if moved:
+
+- **The detector wraps the child inside `buildTransitions`, not
+  `buildPage`.** `_ModalScope` wraps page content in `IgnorePointer` for the
+  duration of any user gesture, so a `Listener` inside the page would stop
+  receiving pointers the instant the drag began. Flutter's Cupertino
+  implementation sits at exactly this level for the same reason.
+- **`Stack(fit: StackFit.passthrough)`** hands the incoming constraints to
+  the page unchanged, so adding the detector cannot move any screen's
+  layout. The edge `Listener` is `HitTestBehavior.translucent`, so a tap
+  still reaches the back button or list row behind it and only a drag wins
+  the arena.
+- **The gesture start bails instead of asserting.** Cupertino asserts that
+  the route is still swipeable when the recognizer wins the arena. That
+  window is ~50ms wide — long enough in this app for a realtime battle
+  update to `go()` somewhere while a finger is still inside the 18pt touch
+  slop, which would crash a debug build mid-gesture. The check is re-run and
+  the drag dropped instead.
+
+### 11.2 The one correction to this analysis
+
+§6 risk #2 said `RouteTransitions` would not be edited and the three
+builders would stay byte-identical. That turned out to be wrong, and the
+reason only shows up once the drag is actually driving a controller.
+
+The builders map their animation through a curve, and
+`Motion.curves.emphasized` is `easeOutQuint`. Run backwards from a finger,
+that mapping is nearly dead: at drag progress 0.5, `easeOutQuint` is still
+**0.97**, so the page would not visibly move until the very end of the swipe
+and would then appear to snap. The gesture would have read as broken.
+
+Flutter hits the same wall and solves it the same way — mid-drag,
+`CupertinoPageTransition` drops its curve and runs linearly so the page
+tracks the finger. So each builder now picks between the raw animation and
+its `CurvedAnimation`, guarded by `SwipeBackPage.isDragging(context)`.
+
+What that does **not** change, and what the tests pin:
+
+- A push: unchanged. A tap-back pop: unchanged. Reduced motion: unchanged.
+- Android: unchanged on every path — the scope that carries the flag is only
+  built when the gesture is installed, which never happens off iOS.
+- The switch itself is invisible: linear and curved agree exactly at 0.0 and
+  1.0, and those are the only values at which the gesture enters or leaves
+  linear mode.
+
+The user-visible guarantee in risk #2 holds. The wording did not.
+
+### 11.3 Verification
+
+`flutter analyze` clean. 13 new tests pass; the suite is 215 passing with
+the one pre-existing `constants_test.dart` failure (expects a 50000 max step
+goal against `AppConstants.maxStepGoal` of 30000 — both files last touched
+in `ceee524`, unrelated to this work).
+
+Every test was checked against a mutated implementation rather than trusted
+because it was green. Each mutation below failed exactly the tests that
+should catch it, and no others:
+
+| Mutation | Caught by |
+|---|---|
+| Detector never installed | detector-present, long-drag-pops, linear-tracking |
+| Linear tracking removed (always curved) | linear-tracking |
+| Curve removed (always linear) | all four transition guards, iOS and Android |
+| Edge-only restriction removed | drag-away-from-the-edge |
+| `swipeBack: false` ignored | both excluded-route tests |
+| `didStopUserGesture` dropped after a settle | both drag-pairing assertions |
+
+That last one is risk #1 — the failure mode is a Navigator gesture lock held
+forever, which silently refuses every later gesture. It is caught on both
+the committed and the abandoned path.
+
+### 11.4 Still outstanding
+
+The device pass in §9. Nothing here has run on an iPhone yet, and three
+things can only be judged there:
+
+- Whether the drag *feels* right. The transitions were designed as 220ms
+  taps, not as something you drag; a 28dp slide tracking a finger across
+  the full screen width is a small movement for a large gesture.
+- `/battle-ground/:id` and `/team-lobby/:battleId` against their own
+  horizontal drags — §8.2.
+- §8.3's unverified Android assumption, which decision 2 rests on.

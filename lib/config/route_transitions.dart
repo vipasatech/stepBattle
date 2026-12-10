@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 
 import 'motion.dart';
+import 'swipe_back_page.dart';
 
 /// Named transition helpers for GoRouter routes. Every `builder:` slot
 /// in `routes.dart` that used to hand GoRouter a raw widget now hands
@@ -38,6 +39,23 @@ import 'motion.dart';
 /// Compositor-only: FadeTransition, SlideTransition, ScaleTransition
 /// all operate on the compositor layer — no layout re-flow, no paint
 /// invalidation of the underlying tree. Safe for smooth scrolling.
+///
+/// ## Swipe-back
+///
+/// Each helper returns a [SwipeBackPage], so on iOS a left-edge drag
+/// rewinds the route's own transition and pops. Pass
+/// `swipeBack: false` for a screen that must not be dismissed by an
+/// accidental drag; see `swipe_back_page.dart` and
+/// `SWIPE_BACK_NAVIGATION_PLAN.md`.
+///
+/// The one thing the gesture changes inside the builders below is the
+/// `curve → linear` switch guarded by [SwipeBackPage.isDragging]. A
+/// curve mapped backwards from a finger barely moves until the end of
+/// the drag (`easeOutQuint` is still 0.97 at drag progress 0.5), so
+/// while — and only while — a drag is in flight the raw animation is
+/// used and the page tracks the finger. Pushes, tap-back pops and the
+/// reduced-motion path are untouched, and the two mappings agree
+/// exactly at 0.0 and 1.0 so switching between them is never visible.
 class RouteTransitions {
   const RouteTransitions._();
 
@@ -49,23 +67,27 @@ class RouteTransitions {
     Object? arguments,
     String? restorationId,
     String? name,
+    bool swipeBack = true,
   }) {
-    return CustomTransitionPage<T>(
+    return SwipeBackPage<T>(
       key: key,
       child: child,
       arguments: arguments,
       restorationId: restorationId,
       name: name,
+      swipeBack: swipeBack,
       transitionDuration: Motion.d.base,
       reverseTransitionDuration: Motion.d.base,
       transitionsBuilder: (context, animation, secondaryAnimation, child) {
         final effective = Motion.adaptDuration(context, Motion.d.base);
         if (effective == Duration.zero) return child;
-        final fade = CurvedAnimation(
-          parent: animation,
-          curve: Motion.curves.standard,
-          reverseCurve: Motion.curves.decel,
-        );
+        final Animation<double> fade = SwipeBackPage.isDragging(context)
+            ? animation
+            : CurvedAnimation(
+                parent: animation,
+                curve: Motion.curves.standard,
+                reverseCurve: Motion.curves.decel,
+              );
         return FadeTransition(opacity: fade, child: child);
       },
     );
@@ -81,23 +103,27 @@ class RouteTransitions {
     Object? arguments,
     String? restorationId,
     String? name,
+    bool swipeBack = true,
   }) {
-    return CustomTransitionPage<T>(
+    return SwipeBackPage<T>(
       key: key,
       child: child,
       arguments: arguments,
       restorationId: restorationId,
       name: name,
+      swipeBack: swipeBack,
       transitionDuration: Motion.d.base,
       reverseTransitionDuration: Motion.d.base,
       transitionsBuilder: (context, animation, secondaryAnimation, child) {
         final effective = Motion.adaptDuration(context, Motion.d.base);
         if (effective == Duration.zero) return child;
-        final curved = CurvedAnimation(
-          parent: animation,
-          curve: Motion.curves.emphasized,
-          reverseCurve: Motion.curves.decel,
-        );
+        final Animation<double> curved = SwipeBackPage.isDragging(context)
+            ? animation
+            : CurvedAnimation(
+                parent: animation,
+                curve: Motion.curves.emphasized,
+                reverseCurve: Motion.curves.decel,
+              );
         // Enter: slide up 28dp and fade in. Reverse: slide back down
         // and fade out. Compositor-layer transforms only.
         return SlideTransition(
@@ -121,23 +147,27 @@ class RouteTransitions {
     Object? arguments,
     String? restorationId,
     String? name,
+    bool swipeBack = true,
   }) {
-    return CustomTransitionPage<T>(
+    return SwipeBackPage<T>(
       key: key,
       child: child,
       arguments: arguments,
       restorationId: restorationId,
       name: name,
+      swipeBack: swipeBack,
       transitionDuration: Motion.d.slow,
       reverseTransitionDuration: Motion.d.base,
       transitionsBuilder: (context, animation, secondaryAnimation, child) {
         final effective = Motion.adaptDuration(context, Motion.d.slow);
         if (effective == Duration.zero) return child;
-        final curved = CurvedAnimation(
-          parent: animation,
-          curve: Motion.curves.emphasized,
-          reverseCurve: Motion.curves.decel,
-        );
+        final Animation<double> curved = SwipeBackPage.isDragging(context)
+            ? animation
+            : CurvedAnimation(
+                parent: animation,
+                curve: Motion.curves.emphasized,
+                reverseCurve: Motion.curves.decel,
+              );
         return FadeTransition(
           opacity: curved,
           child: ScaleTransition(
