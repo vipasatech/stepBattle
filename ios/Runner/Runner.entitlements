@@ -52,13 +52,13 @@
 	     links directly in the app instead of Safari). Requires an
 	     apple-app-site-association JSON file hosted at
 	     https://stepbattle.fit/.well-known/apple-app-site-association.
-	     Add the string once you're ready to enable Universal Links. -->
-	<!--
+	     Live as of build 54 — the AASA at that URL claims /u/* only, so
+	     the app's own www.stepbattle.fit links (terms, privacy, upgrade)
+	     are deliberately NOT claimed and still open in Safari. -->
 	<key>com.apple.developer.associated-domains</key>
 	<array>
 		<string>applinks:stepbattle.fit</string>
 	</array>
-	-->
 
 	<!-- Keychain access groups — for Supabase auth session persistence across
 	     Face ID re-auths. Defaults to bundle-ID prefixed; explicit for clarity. -->
