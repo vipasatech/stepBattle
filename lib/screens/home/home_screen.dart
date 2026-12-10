@@ -603,11 +603,23 @@ class _HomeBody extends ConsumerWidget {
               child: RepaintBoundary(child: OverviewCard()),
             ),
             Padding(padding: EdgeInsets.only(bottom: 0),  child: RepaintBoundary(child: StatPillsRow())),
-            Padding(padding: EdgeInsets.only(bottom: 24), child: RepaintBoundary(child: ActiveBattleCard())),
+            // bottom: 0 is deliberate. ActiveBattleCard supplies its own
+            // EdgeInsets.symmetric(vertical: 32), so it already owns the
+            // gap on BOTH sides. The 24 that used to sit here stacked on
+            // top of that bottom 32, making the space below the battle
+            // card 56 against 32 above it — visibly lopsided, which is
+            // what a tester reported. Anything added here reintroduces
+            // that asymmetry; change the symmetric(vertical:) instead.
+            Padding(padding: EdgeInsets.only(bottom: 0), child: RepaintBoundary(child: ActiveBattleCard())),
             // Bonus-quests tour step removed 2026-09-04 (user
             // request). Widget stays; the TourTarget wrapper is gone.
+            //
+            // 32 matches the gap ActiveBattleCard puts above itself, so
+            // the carousel → Today's Mission step reads the same as
+            // stat pills → Active Battle. HighlightedMissionsSection has
+            // no vertical padding of its own, so this is the whole gap.
             Padding(
-              padding: EdgeInsets.only(bottom: 0),
+              padding: EdgeInsets.only(bottom: 32),
               child: RepaintBoundary(child: HighlightedMissionsSection()),
             ),
             Padding(padding: EdgeInsets.only(bottom: 0),  child: RepaintBoundary(child: TodaysSessionCard())),

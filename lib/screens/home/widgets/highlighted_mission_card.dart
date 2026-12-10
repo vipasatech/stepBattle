@@ -4,8 +4,8 @@ import '../../../config/colors.dart';
 import '../../../providers/mission_provider.dart';
 import '../../../sheets/mission_detail_sheet.dart';
 import '../../../widgets/app_icon.dart';
-import '../../../widgets/glass_card.dart';
 import '../../../widgets/mission_countdown.dart';
+import '../../../widgets/premium_card.dart';
 import '../../../widgets/progress_bar.dart';
 
 /// Single featured-mission card — big title, description, XP pill,
@@ -34,10 +34,15 @@ class HighlightedMissionCard extends StatelessWidget {
     final mission = entry.mission;
     final fraction = entry.progress?.progressFraction ?? 0.0;
 
-    Widget card = GlassCard(
+    // PremiumCard, not GlassCard — the violet-lit body Today's Mission
+    // already uses. A mission card that reads as a flat grey tile next to
+    // it looks disabled rather than secondary. PremiumCard documents
+    // itself as a drop-in for GlassCard and draws its own violet
+    // perimeter, so the explicit primary-tinted `border` GlassCard needed
+    // is now redundant and removed rather than doubled up.
+    Widget card = PremiumCard(
       padding: const EdgeInsets.all(16),
       borderRadius: 20,
-      border: Border.all(color: AppColors.primary.withValues(alpha: 0.25)),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
