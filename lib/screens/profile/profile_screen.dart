@@ -103,7 +103,7 @@ class ProfileScreen extends ConsumerWidget {
                       padding: const EdgeInsets.only(bottom: 44),
                       child: Padding(
                         padding: const EdgeInsets.symmetric(horizontal: 24),
-                        child: _ActionsRow(userCode: profile.userCode),
+                        child: ProfileActionsRow(userCode: profile.userCode),
                       ),
                     ),
                     const Padding(
@@ -190,62 +190,168 @@ class _EmptyState extends StatelessWidget {
 
 /// The two action pills below the identity header: Share QR + Edit.
 ///
+/// Public (rather than a private `_ActionsRow`) purely so the
+/// width/stack behaviour can be exercised directly by
+/// test/widget/profile_actions_row_test.dart.
+///
 /// - Share QR opens [showQrShareSheet] with the user's code
 /// - Edit opens the existing [showEditSurveySheet] — the consolidated
 ///   "personal info" edit surface for DOB / gender / fitness / home
 ///   district. The standalone Personal Info card that used to live
 ///   further down the profile scroll has been removed since this
 ///   button replaces its entry point.
-class _ActionsRow extends StatelessWidget {
+class ProfileActionsRow extends StatelessWidget {
   final String userCode;
-  const _ActionsRow({required this.userCode});
+  const ProfileActionsRow({super.key, required this.userCode});
+
+  // Label type scales between these bounds. 13 is the designed size (the
+  // Strava-style pill); 11 is the floor below which the pill stops reading
+  // as a button. Below the floor we stack rather than shrink further.
+  static const double _maxFontSize = 13;
+  static const double _minFontSize = 11;
+
+  // Pill chrome that sits beside the label and so eats width the text
+  // cannot use: horizontal padding (14 x 2) + icon (15) + the gap Material
+  // puts between an icon and its label (8). The real gap shrinks toward 4
+  // at large text scales, so treating it as a flat 8 only ever makes us
+  // stack a touch earlier than strictly necessary — the safe direction.
+  static const double _pillChrome = 14 * 2 + 15 + 8;
+
+  // Gap between the two pills, used for both axes.
+  static const double _gap = 10;
+
+  // A couple of px of slack so a sub-pixel measurement difference between
+  // TextPainter and the real render can never ellipsize the label.
+  static const double _fitSlack = 2;
+
+  static const String _shareLabel = 'Share my QR Code';
+  static const String _editLabel = 'Edit';
 
   @override
   Widget build(BuildContext context) {
-    // Compact pill styling matching Strava's Share/Edit buttons —
-    // thin border, small icon, tight vertical padding, ~13 sp label.
-    final style = OutlinedButton.styleFrom(
-      foregroundColor: AppColors.primary,
-      side: BorderSide(
-        color: AppColors.primary.withValues(alpha: 0.5),
-        width: 1,
-      ),
-      padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 14),
-      minimumSize: const Size(0, 34),
-      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(999),
-      ),
-      textStyle: const TextStyle(
-        fontSize: 13,
-        fontWeight: FontWeight.w700,
-        letterSpacing: 0.1,
-      ),
-    );
-    return Row(
-      children: [
-        Expanded(
-          child: OutlinedButton.icon(
-            onPressed: userCode.isEmpty
-                ? null
-                : () => showQrShareSheet(context, userCode: userCode),
-            icon: const Icon(Icons.qr_code_2, size: 15),
-            label: const Text('Share my QR Code'),
-            style: style,
+    // Resolve the family/metrics the buttons actually render with (Manrope,
+    // fetched at runtime by google_fonts) so the measurement below matches
+    // real glyph widths. OutlinedButton's default textStyle is labelLarge.
+    // This Theme.of call also keeps the AppColors.* reads below rebuilding
+    // on a light/dark toggle.
+    final base = Theme.of(context).textTheme.labelLarge ?? const TextStyle();
+    final textScaler = MediaQuery.textScalerOf(context);
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final maxWidth = constraints.maxWidth;
+
+        var fontSize = _minFontSize;
+        var mustStack = true;
+        // Largest size that lets both pills share one line wins. Five
+        // measurements per label at most — cheap enough for build(), and far
+        // more reliable than hard-coding widths for a runtime-fetched font.
+        for (var f = _maxFontSize; f >= _minFontSize; f -= 0.5) {
+          final shareW = _measure(_shareLabel, base, f, textScaler);
+          final editW = _measure(_editLabel, base, f, textScaler);
+          if (shareW + editW + 2 * _pillChrome + _gap + _fitSlack <= maxWidth) {
+            fontSize = f;
+            mustStack = false;
+            break;
+          }
+        }
+
+        final style = _styleFor(base, fontSize);
+
+        final share = OutlinedButton.icon(
+          onPressed: userCode.isEmpty
+              ? null
+              : () => showQrShareSheet(context, userCode: userCode),
+          icon: const Icon(Icons.qr_code_2, size: 15),
+          label: const Text(
+            _shareLabel,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
           ),
-        ),
-        const SizedBox(width: 10),
-        Expanded(
-          child: OutlinedButton.icon(
-            onPressed: () => showEditSurveySheet(context),
-            icon: const Icon(Icons.edit_outlined, size: 15),
-            label: const Text('Edit'),
-            style: style,
+          style: style,
+        );
+        final edit = OutlinedButton.icon(
+          onPressed: () => showEditSurveySheet(context),
+          icon: const Icon(Icons.edit_outlined, size: 15),
+          label: const Text(
+            _editLabel,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
           ),
-        ),
-      ],
+          style: style,
+        );
+
+        // Floor reached and it still will not fit (very narrow device, or a
+        // large accessibility text scale): give each pill the whole row
+        // instead of wrapping the label inside the pill.
+        if (mustStack) {
+          return Column(
+            children: [
+              SizedBox(width: double.infinity, child: share),
+              const SizedBox(height: _gap),
+              SizedBox(width: double.infinity, child: edit),
+            ],
+          );
+        }
+
+        // Share is Expanded, Edit is not: Edit takes only the width its own
+        // short label needs and Share absorbs the rest. Both used to be
+        // Expanded, forcing an exact 50/50 split — which starved
+        // "Share my QR Code" by a few px so it wrapped onto two lines while
+        // "Edit" sat in a half-empty pill.
+        return Row(
+          children: [
+            Expanded(child: share),
+            const SizedBox(width: _gap),
+            edit,
+          ],
+        );
+      },
     );
   }
+
+  static double _measure(
+    String text,
+    TextStyle base,
+    double fontSize,
+    TextScaler scaler,
+  ) {
+    final painter = TextPainter(
+      text: TextSpan(text: text, style: _labelStyle(base, fontSize)),
+      textDirection: TextDirection.ltr,
+      textScaler: scaler,
+      maxLines: 1,
+    )..layout();
+    final width = painter.width;
+    painter.dispose();
+    return width;
+  }
+
+  static TextStyle _labelStyle(TextStyle base, double fontSize) =>
+      base.copyWith(
+        fontSize: fontSize,
+        fontWeight: FontWeight.w700,
+        letterSpacing: 0.1,
+      );
+
+  // Compact pill styling matching Strava's Share/Edit buttons — thin
+  // border, small icon, tight vertical padding. minimumSize keeps the 34 dp
+  // touch height even when the label shrinks to the floor.
+  static ButtonStyle _styleFor(TextStyle base, double fontSize) =>
+      OutlinedButton.styleFrom(
+        foregroundColor: AppColors.primary,
+        side: BorderSide(
+          color: AppColors.primary.withValues(alpha: 0.5),
+          width: 1,
+        ),
+        padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 14),
+        minimumSize: const Size(0, 34),
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(999),
+        ),
+        textStyle: _labelStyle(base, fontSize),
+      );
 }
 
 /// Row-list navigation replacing all the standalone tiles that used to
