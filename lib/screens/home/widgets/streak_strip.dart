@@ -13,6 +13,7 @@ import '../../../providers/streak_provider.dart';
 import '../../../providers/user_provider.dart';
 import '../../../services/streak_celebration_bus.dart';
 import '../../../sheets/streak_history_sheet.dart';
+import '../../../widgets/app_icon.dart';
 import '../../../widgets/fire_particles.dart';
 import '../../../widgets/streak_grey_tooltip.dart';
 
@@ -543,11 +544,13 @@ class _DayCell extends StatelessWidget {
           ),
         ],
       ),
-      child: Icon(
+      child: AppIcon(
         // The StepBattle brand mark in the bottom-nav uses
         // Icons.sports_score; for "today" inside the streak strip we
-        // use the running figure to match the activity context.
-        Icons.directions_run,
+        // use the sneaker to match the activity context. AppIcon keeps
+        // the layout box at exactly 18 and scales the artwork to
+        // Material's live area, so swapping it in shifts nothing.
+        AppIconAsset.sneaker,
         size: 18,
         color: AppColors.onPrimary,
       ),

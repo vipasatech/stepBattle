@@ -42,6 +42,11 @@ const _credits = <_Credit>[
     where: 'Track tab',
     url: 'https://www.flaticon.com/free-icon/running-man_5073994',
   ),
+  _Credit(
+    asset: AppIconAsset.sneaker,
+    where: "Today's cell in the streak strip",
+    url: 'https://www.flaticon.com/free-icon/sneaker_8160075',
+  ),
 ];
 
 /// Attribution for the Flaticon artwork, as the free licence requires.

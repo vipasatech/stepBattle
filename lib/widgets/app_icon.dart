@@ -28,8 +28,7 @@ enum AppIconAsset {
   /// Running figure. The Track tab in the bottom nav.
   run('assets/icons/running-man.png', 0.95),
 
-  /// Sneaker. Not currently mounted anywhere — kept declared so it is
-  /// bundled and ready.
+  /// Sneaker. Today's cell in the Home streak strip.
   sneaker('assets/icons/sneaker.png', 0.88);
 
   const AppIconAsset(this.path, this.fillRatio);

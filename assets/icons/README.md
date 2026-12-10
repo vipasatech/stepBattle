@@ -36,7 +36,12 @@ isn't bundled into the APK) and rendered through
 |---|---|
 | `mission.png` | Today's Mission card, Featured Missions card |
 | `running-man.png` | Track tab, bottom nav |
-| `sneaker.png` | nowhere yet — declared and bundled, ready to mount |
+| `sneaker.png` | Today's cell in the Home streak strip (mounted 2026-12-10) |
+
+Credits for all three live in Settings → Support & About → Icon credits
+(`lib/sheets/icon_credits_sheet.dart`). Mounting a new asset means adding
+its `_Credit` entry in the same change — the free licence wants the credit
+visible in the product, not just in this file.
 
 ### Optical sizing — why `AppIcon` exists
 
