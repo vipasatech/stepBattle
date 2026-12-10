@@ -8,24 +8,39 @@ import 'package:intl/intl.dart' hide TextDirection;
 import '../../../config/colors.dart';
 import '../../../providers/profile_trend_provider.dart';
 import '../../../sheets/calendar_picker_sheet.dart';
+import '../../../widgets/page_dots.dart';
 import '../../../widgets/shimmer_loader.dart';
 
 /// Profile → "This Week" trendline chart.
 ///
-/// Header ("This Week" + calendar icon) sits above a step-count line
-/// chart. Horizontal drag on the chart body reveals translucent
-/// distance + calorie overlays; releasing the drag fades them back
-/// out.
+/// Header (range label + calendar icon) sits above a step-count line
+/// chart that pages a week at a time, with [PageDots] beneath — the
+/// same control as the Home streak strip's week pager.
+///
+/// ## Why the scrub is a long press here
+///
+/// The chart body used to reveal its overlays and move its crosshair
+/// on a plain horizontal drag. A week pager needs that same drag, and
+/// Flutter's gesture arena only lets one recognizer win it, so the
+/// scrub moved to press-and-hold-then-drag. Holding still lets the
+/// long press win the arena uncontested; moving first lets the pager
+/// win. That split is what makes both gestures reachable on the same
+/// pixels — do not put the scrub back on a bare drag without removing
+/// the pager.
 ///
 /// State kept local:
-///   • `_selected` — the 3–7 days currently plotted. Defaults to the
-///     last 7 calendar days on every mount (matches the "reset every
-///     Profile open" spec).
-///   • `_revealController` — 0→1 while the user is actively dragging
-///     the chart, drives the overlay-line alpha.
+///   • `_page` — which 7-day window is on screen. The last page is the
+///     current one, so the chart still opens on the last 7 days ending
+///     today, exactly as before paging existed.
+///   • `_override` — a 3–7 day selection from the calendar sheet, which
+///     no page can represent, so it replaces the pager until the next
+///     Profile open (the chart already resets on every mount).
+///   • `_revealController` — 0→1 while the user is actively scrubbing,
+///     drives the overlay-line alpha.
 ///
-/// Data source: [last28DaysMetricsProvider]. The chart filters the
-/// provider's 28-entry list down to `_selected` at paint time.
+/// Data source: [last28DaysMetricsProvider]. Its 28 days are exactly
+/// four 7-day windows, which is why [_weekCount] is 4 — paging further
+/// would plot zeroes.
 class ThisWeekTrendChart extends ConsumerStatefulWidget {
   const ThisWeekTrendChart({super.key});
 
@@ -36,15 +51,24 @@ class ThisWeekTrendChart extends ConsumerStatefulWidget {
 
 class _ThisWeekTrendChartState extends ConsumerState<ThisWeekTrendChart>
     with SingleTickerProviderStateMixin {
-  /// Applied day selection driving the chart. Sorted oldest → newest.
-  late List<DateTime> _selected;
+  /// Reachable 7-day windows. Bounded by the provider's 28 days.
+  static const _weekCount = 4;
+
+  /// Day selection from the calendar sheet, or null while the pager
+  /// drives the chart. See the class doc.
+  List<DateTime>? _override;
+
+  late final PageController _pageController;
+
+  /// Window on screen. The last page is the current week.
+  int _page = _weekCount - 1;
 
   late final AnimationController _revealController;
 
   @override
   void initState() {
     super.initState();
-    _selected = _defaultLast7Days();
+    _pageController = PageController(initialPage: _page);
     _revealController = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 220),
@@ -53,26 +77,46 @@ class _ThisWeekTrendChartState extends ConsumerState<ThisWeekTrendChart>
 
   @override
   void dispose() {
+    _pageController.dispose();
     _revealController.dispose();
     super.dispose();
   }
 
-  static List<DateTime> _defaultLast7Days() {
+  /// The 7 days plotted on [pageIdx], oldest → newest.
+  ///
+  /// Rolling windows anchored on today rather than Monday-aligned
+  /// calendar weeks. The last page is therefore the "last 7 days
+  /// ending today" the chart has always opened on, so paging adds a
+  /// way to look back without changing what you see on arrival. A
+  /// calendar-week model would show empty future days mid-week.
+  static List<DateTime> _windowFor(int pageIdx) {
     final now = DateTime.now();
     final today = DateTime(now.year, now.month, now.day);
-    return List.generate(
-      7,
-      (i) => today.subtract(Duration(days: 6 - i)),
-    );
+    final end =
+        today.subtract(Duration(days: (_weekCount - 1 - pageIdx) * 7));
+    return List.generate(7, (i) => end.subtract(Duration(days: 6 - i)));
+  }
+
+  /// Days the chart is currently plotting.
+  List<DateTime> get _visibleDays => _override ?? _windowFor(_page);
+
+  /// Header label. The current week keeps the original "This Week"
+  /// wording; an older window names its range, because calling a
+  /// window from three weeks ago "This Week" would simply be wrong.
+  String get _headerLabel {
+    if (_override != null || _page == _weekCount - 1) return 'This Week';
+    final days = _windowFor(_page);
+    final fmt = DateFormat('MMM d');
+    return '${fmt.format(days.first)} – ${fmt.format(days.last)}';
   }
 
   Future<void> _openCalendar() async {
     final picked = await showCalendarPickerSheet(
       context,
-      initialSelection: _selected,
+      initialSelection: _visibleDays,
     );
     if (picked != null && mounted) {
-      setState(() => _selected = picked);
+      setState(() => _override = picked);
     }
   }
 
@@ -93,7 +137,7 @@ class _ThisWeekTrendChartState extends ConsumerState<ThisWeekTrendChart>
             children: [
               Expanded(
                 child: Text(
-                  'This Week',
+                  _headerLabel,
                   style: theme.textTheme.titleLarge?.copyWith(
                     fontWeight: FontWeight.w800,
                   ),
@@ -119,11 +163,23 @@ class _ThisWeekTrendChartState extends ConsumerState<ThisWeekTrendChart>
           child: SizedBox(
           height: 170,
           child: asyncMetrics.when(
-            data: (points) => _ChartBody(
-              points: points,
-              selected: _selected,
-              revealController: _revealController,
-            ),
+            data: (points) => _override != null
+                ? _ChartBody(
+                    points: points,
+                    selected: _override!,
+                    revealController: _revealController,
+                  )
+                : PageView.builder(
+                    controller: _pageController,
+                    itemCount: _weekCount,
+                    physics: const BouncingScrollPhysics(),
+                    onPageChanged: (i) => setState(() => _page = i),
+                    itemBuilder: (_, idx) => _ChartBody(
+                      points: points,
+                      selected: _windowFor(idx),
+                      revealController: _revealController,
+                    ),
+                  ),
             // Full-width chart-shaped shimmer so the section reserves
             // its final height (170 dp) and doesn't collapse the layout
             // beneath while data resolves. Rounded corners keep the
@@ -144,18 +200,26 @@ class _ThisWeekTrendChartState extends ConsumerState<ThisWeekTrendChart>
           ),
           ),
         ),
+        // Rendered regardless of the async state so the section's
+        // height is identical while loading and after data lands —
+        // otherwise the whole Profile below it jumps by 18 dp.
+        if (_override == null) ...[
+          const SizedBox(height: 12),
+          PageDots(count: _weekCount, active: _page),
+        ],
       ],
     );
   }
 }
 
 // =============================================================================
-// Chart body — GestureDetector wraps CustomPaint. Horizontal drag maps
-// to the reveal controller AND to the scrub index; the painter reads
-// both to fade the distance + calorie overlays in AND to draw a
+// Chart body — GestureDetector wraps CustomPaint. A long-press drag
+// maps to the reveal controller AND to the scrub index; the painter
+// reads both to fade the distance + calorie overlays in AND to draw a
 // vertical crosshair + snapped-day tooltip.
 //
-// Scrub (added 1.1.6+29): touch-drag on mobile / mouse-hover on
+// Scrub (added 1.1.6+29, moved to long-press when the week pager
+// landed): hold-then-drag on mobile / mouse-hover on
 // desktop-web snaps a vertical guide to the nearest day marker and
 // pops a small tooltip showing that day's exact step count and date.
 // The scrub index is the integer position within [plotted], not a
@@ -242,22 +306,31 @@ class _ChartBodyState extends State<_ChartBody> {
       final width = constraints.maxWidth;
       return GestureDetector(
         behavior: HitTestBehavior.opaque,
-        // Horizontal-only detector so vertical scrolls on the
-        // surrounding page still land on the outer ListView. Drag
-        // now serves two purposes: forward the reveal controller
-        // (existing behaviour) AND update the scrub crosshair (new).
-        onHorizontalDragStart: (d) {
+        // Press-and-hold, then drag. A bare horizontal drag belongs to
+        // the week pager this chart now sits inside; holding still
+        // lets the long press win the arena uncontested, and moving
+        // first lets the pager win. Vertical scrolls on the
+        // surrounding page are unaffected either way — neither
+        // recognizer claims them, so they still reach the outer
+        // ListView.
+        //
+        // onLongPressCancel fires when the press is rejected before it
+        // is ever recognised (the usual case: the user swiped). The
+        // reverse() and _clearScrub() are both no-ops at rest, so
+        // handling it costs nothing and guarantees the overlays can
+        // never be left faded in.
+        onLongPressStart: (d) {
           widget.revealController.forward();
           _updateScrub(d.localPosition.dx, width, plotted.length);
         },
-        onHorizontalDragUpdate: (d) {
+        onLongPressMoveUpdate: (d) {
           _updateScrub(d.localPosition.dx, width, plotted.length);
         },
-        onHorizontalDragEnd: (_) {
+        onLongPressEnd: (_) {
           widget.revealController.reverse();
           _clearScrub();
         },
-        onHorizontalDragCancel: () {
+        onLongPressCancel: () {
           widget.revealController.reverse();
           _clearScrub();
         },

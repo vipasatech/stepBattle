@@ -15,6 +15,7 @@ import '../../../services/streak_celebration_bus.dart';
 import '../../../sheets/streak_history_sheet.dart';
 import '../../../widgets/app_icon.dart';
 import '../../../widgets/fire_particles.dart';
+import '../../../widgets/page_dots.dart';
 import '../../../widgets/streak_grey_tooltip.dart';
 
 /// Streak strip — pinned just under the Home AppBar.
@@ -371,7 +372,7 @@ class _StreakStripState extends ConsumerState<StreakStrip>
             ],
           ),
           const SizedBox(height: 12),
-          _PageDots(count: _weekCount, active: _page),
+          PageDots(count: _weekCount, active: _page),
         ],
       ),
     );
@@ -587,36 +588,6 @@ class _DayCell extends StatelessWidget {
   }
 }
 
-// =============================================================================
-// Page dots
-// =============================================================================
-
-class _PageDots extends StatelessWidget {
-  final int count;
-  final int active;
-  const _PageDots({required this.count, required this.active});
-
-  @override
-  Widget build(BuildContext context) {
-    return Row(
-      mainAxisAlignment: MainAxisAlignment.center,
-      children: [
-        for (int i = 0; i < count; i++)
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 3),
-            child: AnimatedContainer(
-              duration: const Duration(milliseconds: 220),
-              width: i == active ? 14 : 6,
-              height: 6,
-              decoration: BoxDecoration(
-                color: i == active
-                    ? AppColors.primary
-                    : AppColors.outlineVariant.withValues(alpha: 0.6),
-                borderRadius: BorderRadius.circular(3),
-              ),
-            ),
-          ),
-      ],
-    );
-  }
-}
+// Page dots now live in `lib/widgets/page_dots.dart` as `PageDots`,
+// shared with the Profile trendline's week pager so the two indicators
+// cannot drift apart.
