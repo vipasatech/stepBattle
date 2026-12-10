@@ -4,14 +4,20 @@ import 'package:qr_flutter/qr_flutter.dart';
 import 'package:share_plus/share_plus.dart';
 
 import '../config/colors.dart';
+import '../config/share_links.dart';
+import '../utils/app_logger.dart';
 
 /// Bottom sheet that shows the user's [userCode] as a scannable QR
 /// plus copy / share affordances.
 ///
-/// The QR encodes the plain-text code (`#U4X92`) — the receiver's
-/// scanner shows the text, they paste it into the friend-search bar.
-/// No deep-link infrastructure is required for MVP; a stepbattle://
-/// scheme handler can be layered on later without changing this sheet.
+/// The QR encodes the canonical profile URL from [ShareLinks], not the
+/// plain-text code. A phone camera scanning plain text can only show it;
+/// scanning a URL offers to open it, which is what makes "scan the QR"
+/// land on the person's profile. The same URL is what Share sends, so the
+/// two paths are the same string by construction.
+///
+/// Copy still copies the bare `#CODE`, because that is what the friend
+/// search box accepts when someone types it in by hand.
 Future<void> showQrShareSheet(
   BuildContext context, {
   required String userCode,
@@ -86,7 +92,11 @@ class _QrShareSheet extends StatelessWidget {
                     borderRadius: BorderRadius.circular(16),
                   ),
                   child: QrImageView(
-                    data: userCode,
+                    // URL, not the bare code — see the class doc. Falls
+                    // back to the raw code if it is somehow malformed, so a
+                    // bad profile row degrades to the old behaviour rather
+                    // than rendering an empty box.
+                    data: ShareLinks.profileUrl(userCode) ?? userCode,
                     version: QrVersions.auto,
                     size: 170,
                     gapless: true,
@@ -175,9 +185,43 @@ class _QrShareSheet extends StatelessWidget {
   }
 
   Future<void> _share(BuildContext context) async {
-    await Share.share(
-      'Add me on StepBattle: $userCode',
-      subject: 'My StepBattle code',
+    final text = ShareLinks.profileShareText(userCode);
+    if (text == null) {
+      _toast(context, "This profile doesn't have a share code yet.");
+      return;
+    }
+
+    // iPad presents the share sheet as a popover and needs an anchor; a
+    // null origin throws there. Harmless on iPhone and Android.
+    final box = context.findRenderObject() as RenderBox?;
+    final origin = (box != null && box.hasSize)
+        ? box.localToGlobal(Offset.zero) & box.size
+        : null;
+
+    try {
+      await Share.share(
+        text,
+        subject: 'My StepBattle code',
+        sharePositionOrigin: origin,
+      );
+    } catch (e, st) {
+      // Previously this had no catch at all, so a failing share sheet
+      // looked like a dead button with nothing in the logs.
+      AppLogger.friend.e('qrShareSheet.share:failed',
+          fields: {'code': userCode}, error: e, stack: st);
+      if (!context.mounted) return;
+      _toast(context, "Couldn't open the share sheet. Try Copy instead.");
+    }
+  }
+
+  void _toast(BuildContext context, String message) {
+    if (!context.mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(message),
+        behavior: SnackBarBehavior.floating,
+        duration: const Duration(seconds: 3),
+      ),
     );
   }
 }

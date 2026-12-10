@@ -194,6 +194,28 @@
 			</array>
 		</dict>
 
+		<!-- Shared profile links over the custom scheme:
+		     stepbattle://u/<CODE>. The https Universal Link is the form we
+		     actually share (it also works for people without the app); this
+		     is the fallback for contexts where a Universal Link does not
+		     fire, such as some in-app browsers.
+
+		     Note we do NOT set FlutterDeepLinkingEnabled. That would hand
+		     every incoming URL — including the two auth callbacks in this
+		     very array — to go_router, which matches none of them and would
+		     bounce the user mid-sign-in. DeepLinkService listens explicitly
+		     and ignores anything that is not a profile link instead. -->
+		<dict>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>CFBundleURLName</key>
+			<string>app.stepbattle.links</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>stepbattle</string>
+			</array>
+		</dict>
+
 		<!-- Supabase Auth deep link callback (magic-link / OAuth return) -->
 		<dict>
 			<key>CFBundleTypeRole</key>

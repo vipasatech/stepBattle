@@ -59,6 +59,13 @@ class CrossIsolateKV {
   static const String pendingOtpMode = 'ci_pending_otp_mode';
   static const String pendingOtpSentAtMs = 'ci_pending_otp_sent_at_ms';
 
+  /// A profile deep link (`/u/C6CSQ`) that arrived while the user was
+  /// signed out. The router stashes it instead of dropping it on the
+  /// bounce to /welcome, and replays it once they are signed in and
+  /// onboarded. See the pendingProfileLink helpers below.
+  static const String pendingProfileLink = 'ci_pending_profile_link';
+  static const String pendingProfileLinkAtMs = 'ci_pending_profile_link_at_ms';
+
   // Last-signed-in email — persisted after any successful sign-in so
   // /welcome can offer a soft "Continue as <email>" one-tap re-auth
   // path when a session dies for reasons other than an explicit user
@@ -228,6 +235,57 @@ class CrossIsolateKV {
       AppLogger.auth.w('otpRestore:clearFailed',
           fields: {'err': e.toString()});
       // s intentionally unused — clear failures shouldn't crash the app.
+      // ignore: unused_local_variable
+      final _ = s;
+    }
+  }
+
+  // ── Pending profile deep link ────────────────────────────────────
+  // Someone taps a shared profile link while signed out. The redirect
+  // gate only allows signed-out users on four auth surfaces, so without
+  // this the destination is dropped and they land on /welcome with no
+  // idea the link did anything.
+  //
+  // Shorter TTL than the OTP restore: a link is a single intent acted on
+  // immediately, not a flow the user is mid-way through. If they install,
+  // wander off and sign in tomorrow, silently yanking them to a stranger's
+  // profile would be baffling.
+
+  static const Duration pendingProfileLinkTtl = Duration(minutes: 30);
+
+  /// Remember a profile link to replay after sign-in. Fire-and-forget.
+  static Future<void> savePendingProfileLink(String location) async {
+    try {
+      await setString(pendingProfileLink, location);
+      await setInt(
+          pendingProfileLinkAtMs, DateTime.now().millisecondsSinceEpoch);
+      AppLogger.nav.i('profileLink:saved', fields: {'to': location});
+    } catch (e, s) {
+      AppLogger.nav.e('profileLink:saveFailed', error: e, stack: s);
+    }
+  }
+
+  /// Read the stashed profile link, or null if none / expired.
+  /// Sync — safe for use inside the router's redirect gate.
+  static String? getPendingProfileLinkSync() {
+    final location = getStringSync(pendingProfileLink);
+    final savedAt = getIntSync(pendingProfileLinkAtMs);
+    if (location == null || location.isEmpty) return null;
+    if (savedAt == null) return null;
+    final ageMs = DateTime.now().millisecondsSinceEpoch - savedAt;
+    if (ageMs > pendingProfileLinkTtl.inMilliseconds) return null;
+    return location;
+  }
+
+  /// Clear the stashed link. MUST be called before redirecting to it,
+  /// or the gate would resolve the same link on every pass forever.
+  static Future<void> clearPendingProfileLink() async {
+    try {
+      await remove(pendingProfileLink);
+      await remove(pendingProfileLinkAtMs);
+    } catch (e, s) {
+      AppLogger.nav.w('profileLink:clearFailed',
+          fields: {'err': e.toString()});
       // ignore: unused_local_variable
       final _ = s;
     }

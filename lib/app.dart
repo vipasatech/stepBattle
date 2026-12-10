@@ -11,6 +11,7 @@ import 'providers/mission_provider.dart';
 import 'providers/theme_mode_provider.dart';
 import 'providers/xp_telemetry_provider.dart';
 import 'services/apple_iap_service.dart';
+import 'services/deep_link_service.dart';
 import 'services/local_profile_photo_service.dart';
 import 'utils/permission_coordinator.dart';
 
@@ -23,6 +24,8 @@ class StepBattleApp extends ConsumerStatefulWidget {
 
 class _StepBattleAppState extends ConsumerState<StepBattleApp>
     with WidgetsBindingObserver {
+  DeepLinkService? _deepLinks;
+
   @override
   void initState() {
     super.initState();
@@ -43,10 +46,22 @@ class _StepBattleAppState extends ConsumerState<StepBattleApp>
     // main() would need a second container and the invalidations it
     // fires would land in the wrong one.
     unawaited(ref.read(appleIapServiceProvider).init());
+
+    // Inbound links (shared profile URL / scanned QR). Started after the
+    // first frame so reading routerProvider cannot run during the
+    // initial build. The service itself ignores anything that is not a
+    // profile link, so the Supabase and Google auth callbacks continue
+    // to reach their own plugins untouched — see DeepLinkService.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      _deepLinks = DeepLinkService(ref.read(routerProvider));
+      unawaited(_deepLinks!.start());
+    });
   }
 
   @override
   void dispose() {
+    unawaited(_deepLinks?.dispose() ?? Future<void>.value());
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }

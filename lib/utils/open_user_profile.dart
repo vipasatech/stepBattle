@@ -24,11 +24,19 @@ import 'package:go_router/go_router.dart';
 /// [popFirst] dismisses the current route before navigating. Pass it
 /// from inside a bottom sheet so the profile page lands on the shell
 /// navigator rather than behind the sheet.
+///
+/// [replace] swaps the current route for the profile instead of stacking
+/// on top of it. Pass it from a transient screen that must not be
+/// returned to — the deep-link resolver at `/u/:code` being the case it
+/// was added for: pushing would leave the resolver underneath, so Back
+/// from the profile would land on a spinner that immediately resolves
+/// forward again.
 void openUserProfile(
   BuildContext context, {
   required String userId,
   required String? selfUid,
   bool popFirst = false,
+  bool replace = false,
 }) {
   if (userId.isEmpty) return;
 
@@ -39,5 +47,10 @@ void openUserProfile(
   final router = GoRouter.of(context);
   if (popFirst) Navigator.of(context).pop();
 
-  router.push(isSelf ? '/profile' : '/users/$userId');
+  final destination = isSelf ? '/profile' : '/users/$userId';
+  if (replace) {
+    router.pushReplacement(destination);
+  } else {
+    router.push(destination);
+  }
 }

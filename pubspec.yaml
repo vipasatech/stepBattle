@@ -16,6 +16,14 @@ dependencies:
 
   # Routing
   go_router: ^14.8.1
+  # Inbound deep links (shared profile URLs / scanned QRs). Already in the
+  # tree via supabase_flutter, but declared directly because
+  # DeepLinkService imports it — a supabase upgrade that dropped the
+  # transitive dep would otherwise break the build with no warning.
+  # Chosen over Flutter's FlutterDeepLinkingEnabled flag so the auth
+  # callback schemes in Info.plist keep reaching their own plugins; see
+  # PROFILE_SHARE_DEEPLINK_PLAN.md.
+  app_links: ^6.4.1
 
   # Firebase — trimmed to the minimum needed. Auth flows through
   # supabase_flutter (Google/Apple via signInWithIdToken); data lives

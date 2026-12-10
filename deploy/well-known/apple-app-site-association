@@ -1,0 +1,15 @@
+{
+  "applinks": {
+    "details": [
+      {
+        "appIDs": ["B333G84DWU.com.vipasa.stepbattle"],
+        "components": [
+          {
+            "/": "/u/*",
+            "comment": "Shared profile links and scanned QR codes."
+          }
+        ]
+      }
+    ]
+  }
+}

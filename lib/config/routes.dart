@@ -40,6 +40,7 @@ import '../screens/onboarding/health_setup_screen.dart';
 import '../screens/team_lobby/team_lobby_page.dart';
 import '../screens/profile/profile_screen.dart';
 import '../screens/profile/public_profile_screen.dart';
+import '../screens/profile/user_code_resolver_screen.dart';
 import '../screens/settings/settings_screen.dart';
 import '../screens/splash_screen.dart';
 import '../screens/profile/step_sources_screen.dart';
@@ -237,6 +238,15 @@ final routerProvider = Provider<GoRouter>((ref) {
             isOnOtpVerify) {
           return null;
         }
+        // A shared profile link can arrive while signed out — tapped by
+        // someone who has the app but is logged out, or opened right
+        // after an install. Everything below bounces to /welcome, which
+        // would drop the destination silently. Stash it so the gate can
+        // replay it once they're signed in and onboarded. 30-minute TTL
+        // and a single replay, both in CrossIsolateKV.
+        if (location.startsWith('/u/')) {
+          CrossIsolateKV.savePendingProfileLink(location);
+        }
         return '/welcome';
       }
 
@@ -306,12 +316,39 @@ final routerProvider = Provider<GoRouter>((ref) {
       // in-flight — we leave the user where they are during that brief
       // window rather than guessing.
       if (onboarded == false && !isOnOnboarding) {
+        // Same stash as the signed-out branch: a link tapped by someone
+        // who signed up but abandoned onboarding would otherwise be lost
+        // on the bounce. Fire-and-forget; cannot affect this routing
+        // decision.
+        if (location.startsWith('/u/')) {
+          CrossIsolateKV.savePendingProfileLink(location);
+        }
         return '/onboarding';
       }
       // Already-onboarded user landed on /onboarding (deep link, race, or
       // legacy nav) — send them home instead of re-prompting for a name.
       if (onboarded == true && isOnOnboarding) {
         return '/home';
+      }
+
+      // Replay a profile link that arrived while signed out. Only once
+      // the user is past the onboarding gate above, so we never drop
+      // someone mid-signup onto a stranger's profile.
+      //
+      // Cleared BEFORE returning: the redirect gate runs on every
+      // navigation, so leaving it set would pull the user back to this
+      // link forever. Not replayed while already standing on it, which
+      // would be an immediate self-redirect loop.
+      if (!location.startsWith('/u/')) {
+        final pendingLink = CrossIsolateKV.getPendingProfileLinkSync();
+        if (pendingLink != null) {
+          CrossIsolateKV.clearPendingProfileLink();
+          AppLogger.nav.i('profileLink:replaying', fields: {
+            'to': pendingLink,
+            'from': location,
+          });
+          return pendingLink;
+        }
       }
 
       // All other pages allowed
@@ -422,6 +459,26 @@ final routerProvider = Provider<GoRouter>((ref) {
           name: state.name,
           child: PublicProfileScreen(
             userId: state.pathParameters['userId']!,
+          ),
+        ),
+      ),
+
+      // Shared profile link / scanned QR: `https://stepbattle.fit/u/C6CSQ`
+      // and `stepbattle://u/C6CSQ` both land here.
+      //
+      // Separate from `/users/:userId` because the wire format carries the
+      // user *code*, not the uuid — the resolver looks it up and then hands
+      // off to openUserProfile, so a link ends on exactly the screen a
+      // Leaderboard tap ends on. See PROFILE_SHARE_DEEPLINK_PLAN.md.
+      GoRoute(
+        parentNavigatorKey: _rootNavigatorKey,
+        path: '/u/:code',
+        name: 'profileByCode',
+        pageBuilder: (context, state) => RouteTransitions.sharedAxisYPage(
+          key: state.pageKey,
+          name: state.name,
+          child: UserCodeResolverScreen(
+            code: state.pathParameters['code']!,
           ),
         ),
       ),

@@ -125,6 +125,48 @@
                 <data android:scheme="stepbattle" android:host="upgrade"/>
             </intent-filter>
 
+            <!-- Shared profile links / scanned QR codes:
+                 https://stepbattle.fit/u/<CODE>
+
+                 autoVerify="true" is what lets Android open these in the
+                 app without the "open with" chooser. It requires
+                 https://stepbattle.fit/.well-known/assetlinks.json to list
+                 this package with the PLAY APP SIGNING sha256 fingerprint
+                 (not the local upload/debug cert) - verification runs
+                 against the installed APK's actual signature. If that file
+                 is missing or the fingerprint is wrong, verification fails
+                 SILENTLY and links open in the browser instead.
+                 Check with: adb shell pm get-app-links com.stepbattle.stepbattle
+
+                 The app itself ignores any link it does not recognise, so
+                 this filter cannot swallow the Supabase or Google auth
+                 callbacks - see DeepLinkService. -->
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <category android:name="android.intent.category.BROWSABLE"/>
+                <data android:scheme="https"
+                      android:host="stepbattle.fit"
+                      android:pathPrefix="/u/"/>
+                <!-- Apex only, deliberately. On Android 12+ EVERY host in
+                     an autoVerify filter must verify or NONE of them do.
+                     Adding www here would mean a www that 301s to the apex
+                     (the usual host default) silently kills verification
+                     for the apex too. Shared links are always apex - see
+                     ShareLinks.host. -->
+            </intent-filter>
+
+            <!-- Same destination over the custom scheme, for contexts that
+                 cannot use an https link. No verification needed, but also
+                 no protection against another app claiming it - which is
+                 why the https form above is the one we share. -->
+            <intent-filter android:autoVerify="false">
+                <action android:name="android.intent.action.VIEW"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <category android:name="android.intent.category.BROWSABLE"/>
+                <data android:scheme="stepbattle" android:host="u"/>
+            </intent-filter>
+
             <!-- Required by Health Connect (Play Store version on Android <14):
                  the calling app must expose itself as a handler for the
                  permission-rationale intent, otherwise Health Connect rejects
