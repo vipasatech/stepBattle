@@ -7,6 +7,116 @@ import '../utils/step_permission.dart';
 
 import '../utils/hive_lifecycle.dart';
 
+/// Outcome of [computeTodaySteps]: the step total for today, plus the state
+/// the next call needs in order to reason correctly. Returned together so the
+/// arithmetic stays a pure function and the caller owns persistence.
+class StepBaselineState {
+  /// Today's step count. Never negative.
+  final int todaySteps;
+
+  /// Sensor cumulative to subtract from future readings.
+  final int baseline;
+
+  /// `yyyy-MM-dd` this state belongs to.
+  final String lastDate;
+
+  /// The cumulative reading this state was computed from.
+  final int lastCumulative;
+
+  /// Steps carried over from earlier boot sessions WITHIN [lastDate].
+  final int preRebootDelta;
+
+  const StepBaselineState({
+    required this.todaySteps,
+    required this.baseline,
+    required this.lastDate,
+    required this.lastCumulative,
+    required this.preRebootDelta,
+  });
+}
+
+/// The pedometer baseline arithmetic, extracted from
+/// [NativeStepService.getTodaySteps] so it can be exercised without a sensor
+/// stream or a Hive box. See `test/unit/native_step_service_test.dart`.
+///
+/// Today's steps = `preRebootDelta + (currentCumulative - baseline)`.
+///
+/// **This function has shipped a catastrophic bug twice. Read before editing.**
+///
+/// The hazard is that the midnight-rollover branch and the reboot branch can
+/// BOTH apply in one call, and the second reads a variable the first writes.
+/// Until 2026-12-10 the reboot branch was unconditional, so on a new day:
+///
+/// ```text
+/// baseline       = c                      (rollover re-anchors)
+/// preRebootDelta = lastCumulative - c     (reboot branch, NEW baseline)
+/// today          = (lastCumulative - c) + (c - 0) = lastCumulative
+/// ```
+///
+/// — today's count collapsed to the previous boot session's entire cumulative
+/// counter. One tester's Home read 17,949 steps against a real 1,256, and
+/// because `profiles.total_steps_all_time` only ever increases, the inflation
+/// was permanent and poisoned every battle baselined before it.
+///
+/// Reboot compensation is therefore meaningful ONLY within a single day. On a
+/// new day, yesterday's pre-reboot steps are not today's, and `baseline` has
+/// already been re-anchored — so the branch must not run. The cost is that
+/// steps walked between midnight and the first reading of the day are not
+/// recovered from the sensor, which is exactly what a plain new-day rollover
+/// already does. `backfillMissedDays` and `reconcileRecentDaysFromHealth`
+/// are what recover those where a trusted source exists.
+///
+/// Note the guards in `StepSourceAggregator` and `StepService` do NOT protect
+/// this: both caps sit at 100,000, and the Health-Connect drift repair needs
+/// HC present to disagree — but HC being absent is one of the conditions that
+/// triggers the bug in the first place.
+StepBaselineState computeTodaySteps({
+  required int currentCumulative,
+  required String today,
+  required int? storedBaseline,
+  required String? storedLastDate,
+  required int? storedLastCumulative,
+  required int? storedPreRebootDelta,
+}) {
+  final c = currentCumulative;
+
+  // Absent state means a fresh install: anchor everything to the current
+  // reading so the first call reports 0 rather than the device's lifetime.
+  var baseline = storedBaseline ?? c;
+  var lastDate = storedLastDate ?? today;
+  final lastCumulative = storedLastCumulative ?? c;
+  var preRebootDelta = storedPreRebootDelta ?? 0;
+
+  // 1. Midnight rollover — new day resets baseline + delta.
+  final isNewDay = lastDate != today;
+  if (isNewDay) {
+    baseline = c;
+    preRebootDelta = 0;
+    lastDate = today;
+  }
+
+  // 2. Reboot detection — the sensor counter resets on boot, so a reading
+  // lower than what we last saw means the device rebooted. Capture the steps
+  // walked between baseline and that last reading and restart at 0.
+  //
+  // `!isNewDay` is load-bearing — see the doc comment above. Without it this
+  // folds the whole previous boot session into today.
+  if (!isNewDay && c < lastCumulative) {
+    preRebootDelta += (lastCumulative - baseline);
+    baseline = 0;
+  }
+
+  final raw = preRebootDelta + (c - baseline);
+
+  return StepBaselineState(
+    todaySteps: raw < 0 ? 0 : raw,
+    baseline: baseline,
+    lastDate: lastDate,
+    lastCumulative: c,
+    preRebootDelta: preRebootDelta,
+  );
+}
+
 /// Reads the device's hardware pedometer (`Sensor.TYPE_STEP_COUNTER` on
 /// Android, `CMPedometer` on iOS) and exposes today's step count.
 ///
@@ -169,38 +279,22 @@ class NativeStepService {
     if (!_hasReading) return 0;
 
     final today = DateFormat('yyyy-MM-dd').format(DateTime.now());
-    final c = _latestCumulative;
 
-    var baseline = (_safeGet(_kBaseline) as int?) ?? c;
-    var lastDate = (_safeGet(_kLastDate) as String?) ?? today;
-    final lastCumulative = (_safeGet(_kLastCumulative) as int?) ?? c;
-    var preRebootDelta = (_safeGet(_kPreRebootDelta) as int?) ?? 0;
-
-    // 1. Midnight rollover — new day resets baseline + delta.
-    if (lastDate != today) {
-      baseline = c;
-      preRebootDelta = 0;
-      lastDate = today;
-    }
-
-    // 2. Reboot detection — sensor counter resets to 0 on boot, so a
-    // reading lower than what we last saw means the device rebooted.
-    // Capture the delta walked between baseline and the last reading
-    // (i.e., the steps already counted today before the reboot) and
-    // start a new baseline at 0 for the new boot session.
-    if (c < lastCumulative) {
-      preRebootDelta += (lastCumulative - baseline);
-      baseline = 0;
-    }
-
-    final today_ = preRebootDelta + (c - baseline);
-    final todaySteps = today_ < 0 ? 0 : today_;
+    final next = computeTodaySteps(
+      currentCumulative: _latestCumulative,
+      today: today,
+      storedBaseline: _safeGet(_kBaseline) as int?,
+      storedLastDate: _safeGet(_kLastDate) as String?,
+      storedLastCumulative: _safeGet(_kLastCumulative) as int?,
+      storedPreRebootDelta: _safeGet(_kPreRebootDelta) as int?,
+    );
+    final todaySteps = next.todaySteps;
 
     // Persist state so reboot/midnight detection survives app restarts.
-    _safePut(_kBaseline, baseline);
-    _safePut(_kLastDate, lastDate);
-    _safePut(_kLastCumulative, c);
-    _safePut(_kPreRebootDelta, preRebootDelta);
+    _safePut(_kBaseline, next.baseline);
+    _safePut(_kLastDate, next.lastDate);
+    _safePut(_kLastCumulative, next.lastCumulative);
+    _safePut(_kPreRebootDelta, next.preRebootDelta);
     // Snapshot metadata for the backfill routine — timestamps of
     // when we last knew the counter + the computed day total. If the
     // app is killed after this write and re-opened days later, the
