@@ -41,8 +41,25 @@ import '../../widgets/friend_request_toast_host.dart';
 import '../../widgets/team_lobby_invite_toast_host.dart';
 import '../../widgets/mission_poster_host.dart';
 import '../../widgets/permission_gate.dart';
+import '../../widgets/quick_actions_fab.dart';
 import '../../widgets/subscription_welcome_gate.dart';
 import '../../widgets/xp_celebration.dart';
+
+/// Tab roots the quick-action dial shows on.
+///
+/// Routes pushed INSIDE a branch — /profile, /settings,
+/// /profile/step-sources, /profile/health-setup, /battles/pending,
+/// /battles/discover, /clan/* — keep the nav bar but hide the dial: a
+/// "New battle" button on the Settings screen is noise. Root-level
+/// routes (/track/live, /battle-ground/:id, …) render ABOVE the shell
+/// and never see it either way.
+const Set<String> _kQuickActionRoots = {
+  '/home',
+  '/battles',
+  '/track',
+  '/clan',
+  '/leaderboard',
+};
 
 /// Main shell with 5-tab bottom nav.
 /// On first build after sign-in:
@@ -828,7 +845,44 @@ class _MainShellState extends ConsumerState<MainShell>
                 ),
               ),
             ),
-                  // ── Second child of the outer Stack: the tour ────
+                  // ── Second child: the quick-action dial ──────────
+                  // Above the Scaffold so its scrim covers the bottom
+                  // nav as well as the body, and BELOW the tour so a
+                  // running tour still blocks it — which matters,
+                  // because NewBattleSelectionSheet has a tour-only
+                  // branch that hands off to the BattlesScreen
+                  // listener and would be stranded if the dial fired
+                  // it from the Home tab mid-tour.
+                  //
+                  // Listens to BOTH _navExpand (so it recedes with the
+                  // bar on scroll-down) and the router delegate (so it
+                  // hides when a drill-down is pushed inside a
+                  // branch). Merging them into one AnimatedBuilder
+                  // keeps the rebuild scoped to the dial — the rest of
+                  // the shell tree stays clean on either signal.
+                  AnimatedBuilder(
+                    animation: Listenable.merge([
+                      _navExpand,
+                      GoRouter.of(context).routerDelegate,
+                    ]),
+                    builder: (context, _) => QuickActionsFab(
+                      navExpandT: _navExpand.value,
+                      visible: _kQuickActionRoots
+                          .contains(GoRouter.of(context).state.uri.path),
+                      onGoToBranch: (index) {
+                        // Mirrors the nav-bar tap handler: expand
+                        // first so the branch switch and the expand
+                        // animation run together.
+                        _expandNav();
+                        shell.goBranch(
+                          index,
+                          initialLocation: index == shell.currentIndex,
+                        );
+                      },
+                    ),
+                  ),
+
+                  // ── Third child of the outer Stack: the tour ─────
                   // Sits above BOTH body and bottomNavigationBar so
                   // tab taps are blocked while a step is showing.
                   // No-op SizedBox when the tour isn't active.

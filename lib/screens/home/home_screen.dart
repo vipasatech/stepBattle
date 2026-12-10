@@ -526,8 +526,17 @@ class _HomeBody extends ConsumerWidget {
       child: ListView(
       // Bottom padding: clears the shell nav (~90 dp) + ~40 dp of
       // breathing room so the last card (Map preview) stays visibly
-      // above the nav bar. Matches Profile + Settings spacing.
-      padding: const EdgeInsets.fromLTRB(20, 20, 20, 130),
+      // above the nav bar.
+      //
+      // 130 → 202: QuickActionsFab now floats 16 dp above the nav and
+      // is 56 dp tall, so its top edge sits 72 dp higher than the
+      // bar's. Without this the dial covered the bottom-right corner
+      // of the Map preview card — a tappable card — once the list was
+      // scrolled all the way down. +72 keeps exactly the clearance
+      // this list had before the dial existed. Battles / Track / Clan
+      // carry the same +72 for the same reason; Ranks was already at
+      // 200 and needed none.
+      padding: const EdgeInsets.fromLTRB(20, 20, 20, 202),
       // Pre-inflate ~800 dp past the viewport (Flutter's default is
       // 250). On Home the whole body is ~1400 dp, so this typically
       // means the entire card stack is warm before the user starts

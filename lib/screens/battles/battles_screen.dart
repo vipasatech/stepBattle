@@ -1090,7 +1090,10 @@ class _BattlesBody extends ConsumerWidget {
       // cards read as "content coming" instead of the ambiguous spinner
       // that made a fresh install look like a broken load.
       loading: () => ListView(
-        padding: const EdgeInsets.fromLTRB(20, 8, 20, 120),
+        // Bottom padding clears the shell nav AND QuickActionsFab,
+        // which floats 16 dp above the bar and is 56 dp tall. The
+        // trailing 192 is the old 120 + 72; see home_screen.dart.
+        padding: const EdgeInsets.fromLTRB(20, 8, 20, 192),
         children: const [
           SizedBox(height: 8),
           ShimmerCard(),
@@ -1200,7 +1203,10 @@ class _BattlesListOrEmpty extends ConsumerWidget {
     final hasAny = ref.watch(hasAnyBattlesProvider);
 
     return ListView(
-      padding: const EdgeInsets.fromLTRB(20, 8, 20, 120),
+      // Bottom padding clears the shell nav AND QuickActionsFab,
+      // which floats 16 dp above the bar and is 56 dp tall. The
+      // trailing 192 is the old 120 + 72; see home_screen.dart.
+      padding: const EdgeInsets.fromLTRB(20, 8, 20, 192),
       cacheExtent: 800,
       children: [
         // Discover tile ALWAYS renders \u2014 including for brand-new

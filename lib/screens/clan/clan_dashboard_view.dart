@@ -24,7 +24,10 @@ class ClanDashboardView extends ConsumerWidget {
     final clan = ref.watch(currentClanProvider).valueOrNull;
 
     return ListView(
-      padding: const EdgeInsets.fromLTRB(20, 8, 20, 120),
+      // Bottom padding clears the shell nav AND QuickActionsFab,
+      // which floats 16 dp above the bar and is 56 dp tall. The
+      // trailing 192 is the old 120 + 72; see home_screen.dart.
+      padding: const EdgeInsets.fromLTRB(20, 8, 20, 192),
       children: [
         // ===== SOLDIERS SECTION =====
         _SoldiersSection(
