@@ -343,3 +343,109 @@ things can only be judged there:
 - `/battle-ground/:id` and `/team-lobby/:battleId` against their own
   horizontal drags — §8.2.
 - §8.3's unverified Android assumption, which decision 2 rests on.
+
+
+---
+
+## 12. Follow-up: full-width swipe (requested after testing 53)
+
+**Status:** analysis only. No code written. Awaiting go-ahead.
+**Date:** 2026-12-10
+
+### 12.1 The ask
+
+Build 53 shipped edge-only (§4.2). On device it reads as too narrow — the
+request is to let the drag start **anywhere on the screen**, the way
+Instagram behaves.
+
+### 12.2 Why "delete the width check" is the wrong fix
+
+§4.2's reason for edge-only still stands: seventeen screens own horizontal
+drags, and a full-width recognizer competes with every one of them. What
+changes is that there is a correct way to lose that competition, and the
+current code is wired to **win** it.
+
+Today the detector is a `Listener` in a `Stack`, painted on top of the page.
+Flutter hit-tests topmost-first, so that `Listener` registers its recognizer
+with the pointer router *before* anything inside the page does. Both
+recognizers claim the drag the moment it passes the touch slop, and the one
+dispatched first takes the arena. Widening that strip to the whole screen
+would hand every carousel, map and swipe-to-delete row to the back gesture.
+
+### 12.3 The fix: change who wins, not how wide the strip is
+
+Move the `Listener` from a `Stack` sibling to an **ancestor** wrapping the
+page. A `RenderPointerListener` hit-tests its child first and adds itself
+afterwards, so dispatch runs deepest-first and the page's own recognizers
+register ahead of ours. Any inner horizontal gesture then claims the drag,
+and the back gesture fires only when nothing else wants it.
+
+That is the Instagram behaviour exactly: drag on empty space and the screen
+goes back; drag on a carousel and the carousel moves.
+
+It also removes the `Stack` and its `HitTestBehavior.translucent` pass-through
+entirely — an ancestor `Listener` never sits between a tap and its target,
+so the tap-still-reaches-the-back-button concern in §11.1 disappears rather
+than being worked around.
+
+### 12.4 What could break
+
+| # | Risk | Severity | Notes |
+|---|---|---|---|
+| 1 | A map claims horizontal pans unreliably, so panning left-to-right exits the screen | **High** | `FlutterMap` runs its own recognizers rather than a `Scrollable`. Affects `/track/session/:id` and the day-summary map preview card. `/track/live` is already excluded. **This is the one that needs a device, not a test** |
+| 2 | Vertical lists | Low | Direction disambiguates — a vertical drag never reaches our horizontal recognizer's slop first |
+| 3 | `Dismissible` swipe-to-delete rows | Low | Horizontal and deeper in the tree, so they win under §12.3 |
+| 4 | Carousels and `PageView`s | Low | Same as #3. Onboarding's is excluded anyway |
+| 5 | Arena ordering is asserted, not yet proven | Medium | §12.3 is the documented dispatch order, but it must be pinned by a test before it is trusted — see §12.5 |
+| 6 | Transitions change | None | Untouched. The §11.2 linear switch and all four curve guards stay as they are |
+| 7 | Android | None | Still never installed off iOS |
+
+### 12.5 Test changes
+
+- **Invert** `ignores a drag that starts away from the edge` — that is now
+  the behaviour being added, not prevented.
+- **Add**: a horizontal `PageView` inside the page wins the drag; the route
+  does not pop. This is the test that pins §12.3, and it must be checked
+  against an implementation with the old `Stack` ordering to prove it is not
+  vacuous.
+- **Add**: a drag on empty space pops, as before.
+- Everything else in §9 stands, including the four transition guards.
+
+### 12.6 Implemented — and what the tests caught
+
+Shipped as described: the detector is now an ancestor `Listener`, renamed
+`SwipeBackDetector`, with no width restriction. `HitTestBehavior.opaque`
+rather than the default `deferToChild`, so a drag starting on bare
+background with no hit-testable widget under it still reaches the detector;
+children are added to the hit-test result first either way, so their
+priority is unaffected.
+
+**§12.4 risk #5 was justified.** The first version of the PageView test
+passed against *both* implementations — it proved nothing. Two separate
+reasons, both worth recording:
+
+1. It dragged right from page 0, which only over-scrolls and springs back.
+   "The carousel stayed put" was indistinguishable from "no gesture
+   happened at all". Fixed by starting on page 1, so a won drag has a
+   visible, assertable result.
+2. It dragged 400 of the 800pt test window — exactly half. The route sits
+   precisely on its own `value > 0.5` decision boundary there, and a
+   `PageView` rounds a half-page back to where it started. Neither outcome
+   could be read. Fixed by using 560 (0.7), decisive for both.
+
+With both fixed, reverting the detector to a full-width overlay fails the
+PageView test and nothing else — so the ancestor ordering in §12.3 is now
+proven rather than asserted, which is what risk #5 asked for.
+
+The rest of the battery still holds: `swipeBack: false` ignored fails both
+exclusion tests, the curve removed fails all four transition guards, and
+dropping `didStopUserGesture` on the animating path fails both drag-pairing
+assertions. 14 tests, suite at 217 passing with the one pre-existing
+`constants_test.dart` failure.
+
+### 12.7 Still device-only
+
+Risk #1. The maps cannot be judged from a widget test, so the device pass has
+to cover a horizontal pan on the Track session detail map and on the
+day-summary preview card. If either exits the screen, those two routes get
+`swipeBack: false` the same way the Track screens did.

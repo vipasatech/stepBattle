@@ -112,7 +112,7 @@ void main() {
         _page('home', RouteTransitions.sharedAxisYPage<void>),
         _page('B', RouteTransitions.sharedAxisYPage<void>),
       ]);
-      expect(find.byType(EdgeSwipeBackDetector), findsWidgets);
+      expect(find.byType(SwipeBackDetector), findsWidgets);
     }, variant: _iOS);
 
     testWidgets('absent on an excluded route', (tester) async {
@@ -120,7 +120,7 @@ void main() {
         _page('home', RouteTransitions.sharedAxisYPage<void>, swipeBack: false),
         _page('B', RouteTransitions.sharedAxisYPage<void>, swipeBack: false),
       ]);
-      expect(find.byType(EdgeSwipeBackDetector), findsNothing);
+      expect(find.byType(SwipeBackDetector), findsNothing);
     }, variant: _iOS);
 
     testWidgets('absent on Android — system back owns it', (tester) async {
@@ -128,7 +128,7 @@ void main() {
         _page('home', RouteTransitions.sharedAxisYPage<void>),
         _page('B', RouteTransitions.sharedAxisYPage<void>),
       ]);
-      expect(find.byType(EdgeSwipeBackDetector), findsNothing);
+      expect(find.byType(SwipeBackDetector), findsNothing);
     }, variant: _android);
   });
 
@@ -201,20 +201,60 @@ void main() {
       expect(host.navigator.userGestureInProgress, isFalse);
     }, variant: _iOS);
 
-    testWidgets('ignores a drag that starts away from the edge',
+    testWidgets('a drag from the middle of the screen also pops',
         (tester) async {
+      // Build 53 shipped a 20pt edge strip. Full-width was requested after
+      // testing it on device, so starting 300pt in must now work too.
       final host = await _pumpSettled(tester, [
         _page('home', RouteTransitions.sharedAxisYPage<void>),
         _page('B', RouteTransitions.sharedAxisYPage<void>),
       ]);
 
-      // 200pt in — well past the 20pt edge strip. This is what keeps the
-      // gesture off the carousels and maps.
-      await _dragFromEdge(tester, 560, startX: 200);
+      await _dragFromEdge(tester, 560, startX: 300);
       await tester.pumpAndSettle();
 
-      expect(host.pageCount, 2);
-      expect(find.text('B'), findsOneWidget);
+      expect(host.pageCount, 1);
+      expect(find.text('home'), findsOneWidget);
+    }, variant: _iOS);
+
+    testWidgets('an inner horizontal PageView wins the drag', (tester) async {
+      // The whole reason full-width is safe: the detector is an ancestor, so
+      // the page's own recognizers register first and take the arena. If it
+      // is ever moved back above the page, this must fail.
+      //
+      // Starting on page 1 matters. Dragging right from page 0 just
+      // over-scrolls and springs back, so "the carousel kept its place"
+      // would be indistinguishable from "no gesture happened at all" — the
+      // first draft of this test passed against both implementations.
+      final controller = PageController(initialPage: 1);
+      addTearDown(controller.dispose);
+      final host = await _pumpSettled(tester, [
+        _page('home', RouteTransitions.sharedAxisYPage<void>),
+        _page(
+          'B',
+          RouteTransitions.sharedAxisYPage<void>,
+          body: PageView(
+            controller: controller,
+            children: const [
+              Center(child: Text('carousel-1')),
+              Center(child: Text('carousel-2')),
+            ],
+          ),
+        ),
+      ]);
+      expect(controller.page, 1);
+
+      // Drag right across the carousel. The carousel should take it and walk
+      // back to page 0; the route should stay exactly where it is.
+      //
+      // 560 of the 800pt window, not 400: at exactly half a page the
+      // carousel rounds back to where it started and the route sits on its
+      // own 0.5 threshold, so neither outcome could be read.
+      await _dragFromEdge(tester, 560, startX: 300);
+      await tester.pumpAndSettle();
+
+      expect(controller.page, 0, reason: 'the carousel should own this drag');
+      expect(host.pageCount, 2, reason: 'and the route must not pop');
     }, variant: _iOS);
 
     testWidgets('an excluded route cannot be swiped away', (tester) async {
@@ -252,12 +292,26 @@ Page<void> _page(
   String label,
   _PageFactory factory, {
   bool swipeBack = true,
+  Widget? body,
 }) {
   return factory(
     key: ValueKey<String>(label),
     name: label,
     swipeBack: swipeBack,
-    child: Scaffold(body: Center(child: Text(label))),
+    child: Scaffold(
+      // `label` stays in the tree either way so the transition readers can
+      // still find this page by its text. StackFit.expand so a Scrollable
+      // body gets bounded constraints rather than collapsing.
+      body: body == null
+          ? Center(child: Text(label))
+          : Stack(
+              fit: StackFit.expand,
+              children: [
+                body,
+                Align(alignment: Alignment.topCenter, child: Text(label)),
+              ],
+            ),
+    ),
   );
 }
 

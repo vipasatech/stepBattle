@@ -1,5 +1,3 @@
-import 'dart:math' as math;
-
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/widgets.dart';
@@ -41,11 +39,25 @@ import 'motion.dart';
 ///     gesture, which already pops correctly; nothing on that code path
 ///     changes.
 ///
-///   • [EdgeSwipeBackDetector] owns a left-edge [Listener] and a
-///     [HorizontalDragGestureRecognizer]. Edge-only (not full-width) is
-///     deliberate: seventeen screens already own horizontal drags
-///     (onboarding's `PageView`, the Home carousel, both maps, the
-///     leaderboard) and a full-width swipe would fight all of them.
+///   • [SwipeBackDetector] owns a [Listener] and a
+///     [HorizontalDragGestureRecognizer], and accepts a drag starting
+///     anywhere on the page.
+///
+///     Full-width only works because of *where* the Listener sits. It
+///     wraps the page as an **ancestor**, not as a sibling painted on top.
+///     A `RenderPointerListener` hit-tests its child before adding itself,
+///     so dispatch runs deepest-first and every recognizer inside the page
+///     registers ahead of this one. Whichever claims the drag first takes
+///     the arena, so an inner carousel, `PageView`, map or `Dismissible`
+///     row always wins and the back gesture fires only when nothing else
+///     wants the drag — the Instagram behaviour.
+///
+///     Build 53 shipped this as a 20pt left-edge strip in a `Stack` painted
+///     over the page. That ordering made the back gesture *win* every
+///     contest, which is why it had to be edge-only; widening that strip
+///     would have hijacked all seventeen horizontal surfaces. Moving the
+///     Listener to an ancestor inverts the priority and makes the width
+///     restriction unnecessary.
 ///
 ///   • [SwipeBackGestureController] drives the route controller and brackets
 ///     the drag with `didStartUserGesture()` / `didStopUserGesture()`. That
@@ -77,11 +89,6 @@ import 'motion.dart';
 /// happens while `swipeBack` is installed *and* a drag is underway, and the
 /// two mappings agree exactly at 0.0 and 1.0, so entering and leaving linear
 /// mode is never visible.
-
-/// Width of the left-edge strip that can start the gesture, in logical
-/// pixels. Matches iOS. Widened to the safe-area inset on notched devices in
-/// landscape, where the system itself uses a larger target.
-const double _kSwipeBackEdgeWidth = 20.0;
 
 /// Minimum fling velocity to commit a pop regardless of drag distance,
 /// expressed in screen widths per second. Matches `CupertinoPageRoute`.
@@ -239,7 +246,7 @@ class _SwipeBackPageRoute<T> extends PageRoute<T> {
           innerContext,
           animation,
           secondaryAnimation,
-          EdgeSwipeBackDetector(
+          SwipeBackDetector(
             enabledCallback: () => popGestureEnabled,
             onStartPopGesture: _startPopGesture,
             child: child,
@@ -273,13 +280,13 @@ class _SwipeBackPageRoute<T> extends PageRoute<T> {
   }
 }
 
-/// Catches a left-edge horizontal drag and hands it to a controller that
-/// drives the route animation.
+/// Catches a horizontal drag anywhere on the page and hands it to a
+/// controller that drives the route animation.
 ///
 /// Public only so widget tests can assert on its presence. Do not use it
 /// directly — [RouteTransitions] installs it.
-class EdgeSwipeBackDetector extends StatefulWidget {
-  const EdgeSwipeBackDetector({
+class SwipeBackDetector extends StatefulWidget {
+  const SwipeBackDetector({
     super.key,
     required this.enabledCallback,
     required this.onStartPopGesture,
@@ -296,10 +303,10 @@ class EdgeSwipeBackDetector extends StatefulWidget {
   final Widget child;
 
   @override
-  State<EdgeSwipeBackDetector> createState() => _EdgeSwipeBackDetectorState();
+  State<SwipeBackDetector> createState() => _SwipeBackDetectorState();
 }
 
-class _EdgeSwipeBackDetectorState extends State<EdgeSwipeBackDetector> {
+class _SwipeBackDetectorState extends State<SwipeBackDetector> {
   SwipeBackGestureController? _controller;
   late HorizontalDragGestureRecognizer _recognizer;
 
@@ -370,31 +377,24 @@ class _EdgeSwipeBackDetectorState extends State<EdgeSwipeBackDetector> {
 
   @override
   Widget build(BuildContext context) {
-    // Notched devices in landscape get a wider target, matching iOS.
-    final inset = switch (Directionality.of(context)) {
-      TextDirection.rtl => MediaQuery.paddingOf(context).right,
-      TextDirection.ltr => MediaQuery.paddingOf(context).left,
-    };
-    // `StackFit.passthrough` hands the incoming constraints to `child`
-    // unchanged, so adding this Stack cannot alter any screen's layout.
-    // The Listener is `translucent`: it sees the pointer-down *and* lets
-    // whatever is behind it — an AppBar back button, a list row — be hit
-    // normally, so a tap still reaches its target and only a drag wins.
-    return Stack(
-      fit: StackFit.passthrough,
-      children: [
-        widget.child,
-        PositionedDirectional(
-          start: 0,
-          width: math.max(inset, _kSwipeBackEdgeWidth),
-          top: 0,
-          bottom: 0,
-          child: Listener(
-            onPointerDown: _handlePointerDown,
-            behavior: HitTestBehavior.translucent,
-          ),
-        ),
-      ],
+    // Ancestor, not overlay — this placement IS the feature. See the header
+    // comment: hit-testing descends to `child` first and only then adds this
+    // Listener, so anything inside the page registers its recognizer ahead
+    // of ours and wins the drag. An overlay would reverse that and swallow
+    // every carousel and map.
+    //
+    // `opaque` rather than the default `deferToChild`: a drag starting on a
+    // bare patch of background with no hit-testable widget under it must
+    // still reach us. Children are added to the hit-test result before this
+    // Listener either way, so their priority is unaffected.
+    //
+    // No Stack and no layout wrapper, so this cannot alter any screen's
+    // layout, and unlike the overlay it never sits between a tap and its
+    // target.
+    return Listener(
+      onPointerDown: _handlePointerDown,
+      behavior: HitTestBehavior.opaque,
+      child: widget.child,
     );
   }
 }
