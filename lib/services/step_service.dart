@@ -338,25 +338,45 @@ class StepService {
   // ---------------------------------------------------------------------------
   // Battle propagation (Phase 4)
   //
-  // For every active battle this user participates in, update their row's
-  // `current_steps = profiles.total_steps_all_time − start_steps_baseline`.
-  // The baseline was captured when the battle activated (BattleService.
-  // _activateBattle), so steps before activation are not counted and steps
-  // continue accumulating across midnight without resetting.
+  // Each active battle this user participates in gets its `current_steps`
+  // refreshed. There are TWO scoring models, and the one that applies is
+  // decided by the battle's shape — never mixed:
+  //
+  //   DAILY (series_id != null)
+  //     `current_steps = step_logs.step_count` for the participant's
+  //     `competing_date`. This is the SAME source the server resolver reads
+  //     (`resolve_daily_series_battle` in migration 0046), so the number on
+  //     the card is by construction the number that decides the winner.
+  //
+  //   MULTI-DAY (series_id == null)
+  //     `current_steps = profiles.total_steps_all_time − start_steps_baseline`.
+  //     The baseline was captured when the battle activated (BattleService.
+  //     _activateBattle), so steps before activation are not counted and
+  //     steps keep accumulating across midnight without resetting. `step_logs`
+  //     is per-date and cannot express a window spanning several days, which
+  //     is why these battles still use the lifetime counter.
   // ---------------------------------------------------------------------------
 
-  /// [todaySteps] is the aggregate this sync tick carried in — the same
-  /// number the Home card renders. It is used for LOGGING ONLY and never
-  /// enters the arithmetic below, which stays purely
-  /// `total_steps_all_time − start_steps_baseline`.
+  /// Why daily battles were moved off the lifetime counter (2026-12-11):
   ///
-  /// It is logged beside the lifetime counter because the two can legitimately
-  /// disagree, and the disagreement is invisible without seeing both:
-  /// `total_steps_all_time` is a high-water mark (`_writeStepLog` applies the
-  /// delta only `if (delta > 0)`), while the aggregate the Home card shows is a
-  /// priority pick across sources (HC → native → Fit) that CAN be revised
-  /// downward. Once lifetime absorbs a high reading it never gives it back, so
-  /// a daily battle can show more steps than "today".
+  /// `total_steps_all_time` is a HIGH-WATER MARK — `_writeStepLog` applies the
+  /// delta only `if (delta > 0)` — while the per-day aggregate it is fed from
+  /// can be revised DOWN. Any transient over-read therefore became a permanent
+  /// positive offset on every live battle score, and the daily resolver would
+  /// later overwrite `current_steps` from `step_logs` anyway. On battle
+  /// `9e8f…` that offset was +517 for one player and +1,156 for the other,
+  /// which showed one player leading by 476 when the resolver would have
+  /// declared the OTHER the winner by 163.
+  ///
+  /// Reading `step_logs` here removes the disagreement at the source rather
+  /// than papering over it, and makes the live score self-correcting: when a
+  /// source revises down, the card follows.
+  ///
+  /// [todaySteps] is the aggregate this sync tick carried in — the same number
+  /// the Home card renders. LOGGING ONLY; it never enters either calculation,
+  /// because `step_logs` (already written by [_writeStepLog] earlier in this
+  /// same [syncSteps] call) is the authoritative per-day value even when the
+  /// absurd-delta gate rejected this tick's reading.
   Future<void> _propagateToActiveBattles(
     String userId,
     int todaySteps,
@@ -383,13 +403,33 @@ class StepService {
           (profile?['total_steps_all_time'] as num?)?.toInt() ?? 0;
 
       // Read all participant rows for this user — server-side join with
-      // battles restricts to active ones.
+      // battles restricts to active ones. `series_id` selects the scoring
+      // model; `competing_date` is the date a daily battle scores on.
       final rows = await _supabase
           .from('battle_participants')
-          .select('battle_id, start_steps_baseline, battles!inner(status)')
+          .select('battle_id, start_steps_baseline, competing_date, '
+              'battles!inner(status, series_id)')
           .eq('user_id', userId)
           .eq('invite_status', 'accepted')
           .eq('battles.status', 'active');
+
+      // One `step_logs` read per distinct competing date, not per battle.
+      // In practice this is a single query — every daily battle a user has
+      // open is scoring on the same local date.
+      final Map<String, int> loggedByDate = {};
+      Future<int> loggedStepsFor(String dateStr) async {
+        final cached = loggedByDate[dateStr];
+        if (cached != null) return cached;
+        final row = await _supabase
+            .from('step_logs')
+            .select('step_count')
+            .eq('user_id', userId)
+            .eq('date', dateStr)
+            .maybeSingle();
+        final value = (row?['step_count'] as num?)?.toInt() ?? 0;
+        loggedByDate[dateStr] = value;
+        return value;
+      }
 
       int updated = 0;
       int healed = 0;
@@ -397,6 +437,50 @@ class StepService {
         final m = r as Map<String, dynamic>;
         final battleId = m['battle_id'] as String;
         final rawBaseline = m['start_steps_baseline'] as num?;
+        final seriesId = _embeddedSeriesId(m['battles']);
+        final competingDate = m['competing_date'] as String?;
+
+        // ---- DAILY: step_logs is authoritative ---------------------------
+        // Checked BEFORE the baseline auto-heal below, because a daily
+        // battle no longer needs a baseline at all. That retires the whole
+        // class of bug the heal was written for (the 0046 spawn function
+        // omitting `start_steps_baseline`, which left daily battles stuck
+        // at zero) rather than continuing to patch around it.
+        if (seriesId != null && competingDate != null) {
+          final logged = await loggedStepsFor(competingDate);
+          AppLogger.battle.d('battle:stepsPropagated', fields: {
+            'battleId': battleId,
+            'mode': 'daily_step_logs',
+            'competingDate': competingDate,
+            'battleSteps': logged,
+            'todaySteps': todaySteps,
+            'lifetime': lifetime,
+            'baseline': rawBaseline?.toInt(),
+            // What the old arithmetic would have shown. A non-zero gap
+            // against `battleSteps` is drift this fix is now absorbing;
+            // it should trend to zero once no source over-reads.
+            'legacyWouldShow': rawBaseline == null
+                ? null
+                : (lifetime - rawBaseline.toInt()).clamp(0, lifetime),
+          });
+          await _supabase
+              .from('battle_participants')
+              .update({'current_steps': logged})
+              .eq('battle_id', battleId)
+              .eq('user_id', userId);
+          updated++;
+          continue;
+        }
+
+        if (seriesId != null) {
+          // Accepted daily row with no competing_date. Shouldn't happen —
+          // 0046 sets it on accept — but fall through to the lifetime path
+          // rather than writing a 0 that would wipe a live score.
+          AppLogger.battle.w('battle:dailyMissingCompetingDate', fields: {
+            'battleId': battleId,
+            'seriesId': seriesId,
+          });
+        }
 
         // AUTO-HEAL — daily-recurring series instances are spawned by
         // the SQL function in migration 0046 without a start_steps_baseline
@@ -437,15 +521,13 @@ class StepService {
         // Logged BEFORE the write so the numbers survive a failed update
         // (the catch below only reports `userId`).
         //
-        // `drift` is the whole point of this line: for a DAILY battle the
-        // baseline is captured at activation, so `battleSteps` should equal
-        // today's steps and `drift` should be 0. A positive drift means
-        // `total_steps_all_time` is holding a reading that the live source
-        // has since revised down — the battle card will read HIGH against
-        // the Home card by exactly that amount. For a multi-day battle a
-        // non-zero drift is expected and means nothing.
+        // `drift` here is EXPECTED to be non-zero and means nothing on its
+        // own: a multi-day battle legitimately counts steps from days before
+        // today. It is logged only so the two scoring models read the same
+        // way side by side in the diagnostics viewer.
         AppLogger.battle.d('battle:stepsPropagated', fields: {
           'battleId': battleId,
+          'mode': 'multiday_lifetime_baseline',
           'baseline': baseline,
           'lifetime': lifetime,
           'battleSteps': battleSteps,
@@ -477,6 +559,23 @@ class StepService {
           fields: {'userId': userId}, error: e, stack: s);
       // Don't rethrow — same rationale as missions.
     }
+  }
+
+  /// Pull `series_id` out of the `battles!inner(...)` embed.
+  ///
+  /// PostgREST returns a to-one embed as a Map, but a stale schema cache can
+  /// hand back a single-element List instead. Both are accepted because a
+  /// cast error here would be swallowed by the caller's catch and silently
+  /// stop ALL battle propagation — the failure mode this whole method exists
+  /// to make visible.
+  static String? _embeddedSeriesId(dynamic embedded) {
+    final Map<String, dynamic>? row = switch (embedded) {
+      Map<String, dynamic> m => m,
+      List l when l.isNotEmpty && l.first is Map<String, dynamic> =>
+        l.first as Map<String, dynamic>,
+      _ => null,
+    };
+    return row?['series_id'] as String?;
   }
 
   // ---------------------------------------------------------------------------

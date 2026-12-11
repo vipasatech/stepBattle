@@ -5,6 +5,115 @@ import 'google_fit_service.dart';
 import 'health_service.dart';
 import 'native_step_service.dart';
 
+/// Which source produced the aggregate.
+enum StepSourceWinner { healthConnect, native, googleFit, none }
+
+/// Outcome of [pickAggregate] — the winning value, who won, and the
+/// per-source validity flags the caller needs for logging and [StepReading].
+class AggregatePick {
+  final int steps;
+  final StepSourceWinner winner;
+
+  /// True when a Health Connect that is KNOWN TO WORK on this device simply
+  /// did not answer, and we deliberately declined to substitute another
+  /// source. [steps] is 0, which every `syncSteps` call site already treats
+  /// as "nothing to write" — so the tick is skipped rather than written with
+  /// a different source's number.
+  final bool suppressed;
+
+  final bool hcValid;
+  final bool nativeValid;
+  final bool fitValid;
+
+  const AggregatePick({
+    required this.steps,
+    required this.winner,
+    required this.hcValid,
+    required this.nativeValid,
+    required this.fitValid,
+    this.suppressed = false,
+  });
+}
+
+/// A reading above this can't be a real human walking — almost always a
+/// corrupt cumulative baseline.
+const int kStepsPerDayMax = 100000;
+
+/// How many consecutive non-answers from a known-working Health Connect we
+/// will skip before accepting another source anyway.
+///
+/// Bounded on purpose: suppressing forever would freeze step tracking
+/// completely if HC breaks permanently (an OS-level permission revoke that
+/// leaves our cached `isAuthorized` stale), which is a worse failure than
+/// drift. Three ticks covers a transient hiccup; beyond that, stale data is
+/// the bigger problem.
+const int kHcFailuresBeforeFallback = 3;
+
+/// The source-priority decision, as a pure function.
+///
+/// Extracted for the same reason [computeTodaySteps] is: this is the point
+/// where a wrong answer becomes a permanent database write, and it has to be
+/// provable without a device. See `test/unit/aggregate_pick_test.dart`.
+///
+/// [hcSteps] and [fitSteps] are nullable, and `null` means **the source did
+/// not answer** — which is NOT the same fact as answering zero. Conflating
+/// the two is what caused the 2026-12-11 battle-score drift: a 3-second
+/// Health Connect timeout returned the integer 0, which lost the `> 0` test
+/// and silently handed the aggregate to a native pedometer whose stored
+/// day-baseline was drifting high. That inflated number was written to
+/// `step_logs`, and its positive delta ratcheted
+/// `profiles.total_steps_all_time` — a high-water mark that never follows a
+/// revision back down.
+///
+/// Priority is Health Connect → native → Google Fit, unchanged. What changed
+/// is that an ABSENT source is skipped rather than scored as zero, and that
+/// a known-working Health Connect failing to answer suppresses the fallback
+/// entirely for up to [kHcFailuresBeforeFallback] ticks.
+AggregatePick pickAggregate({
+  required int? hcSteps,
+  required int nativeSteps,
+  required int? fitSteps,
+  required bool hcKnownToWork,
+  required int hcConsecutiveFailures,
+  int perDayMax = kStepsPerDayMax,
+}) {
+  final hcValid = hcSteps == null || (hcSteps >= 0 && hcSteps <= perDayMax);
+  final nativeValid = nativeSteps >= 0 && nativeSteps <= perDayMax;
+  final fitValid = fitSteps == null || (fitSteps >= 0 && fitSteps <= perDayMax);
+
+  AggregatePick pick(int steps, StepSourceWinner winner,
+          {bool suppressed = false}) =>
+      AggregatePick(
+        steps: steps,
+        winner: winner,
+        hcValid: hcValid,
+        nativeValid: nativeValid,
+        fitValid: fitValid,
+        suppressed: suppressed,
+      );
+
+  if (hcValid && (hcSteps ?? 0) > 0) {
+    return pick(hcSteps!, StepSourceWinner.healthConnect);
+  }
+
+  // Health Connect works on this device but gave us nothing this tick.
+  // Decline to substitute: losing one tick's freshness is recoverable,
+  // writing another source's drift is not.
+  if (hcKnownToWork &&
+      hcSteps == null &&
+      hcConsecutiveFailures < kHcFailuresBeforeFallback) {
+    return pick(0, StepSourceWinner.none, suppressed: true);
+  }
+
+  if (nativeValid && nativeSteps > 0) {
+    return pick(nativeSteps, StepSourceWinner.native);
+  }
+  if (fitValid && (fitSteps ?? 0) > 0) {
+    return pick(fitSteps!, StepSourceWinner.googleFit);
+  }
+  return pick(0, StepSourceWinner.none);
+}
+
 /// Per-source today-step values plus aggregate. Surfaced to the debug
 /// screen so we can see, in real time, which source(s) are agreeing or
 /// disagreeing.
@@ -107,6 +216,16 @@ class StepSourceAggregator {
   static const _hcTimeout = Duration(seconds: 3);
   static const _fitTimeout = Duration(seconds: 5);
 
+  /// True once Health Connect has answered at least once in this process —
+  /// proof it works on this device, so a later non-answer is a failure to be
+  /// skipped rather than an absence to fall back from. See [pickAggregate].
+  bool _hcHasAnswered = false;
+
+  /// Consecutive Health Connect non-answers. Reset by any answer, including
+  /// a legitimate zero. Bounds the suppression above so a permanently broken
+  /// Health Connect can't freeze step tracking.
+  int _hcConsecutiveFailures = 0;
+
   StepSourceAggregator({
     required NativeStepService native,
     required HealthService healthService,
@@ -137,10 +256,22 @@ class StepSourceAggregator {
       }
     });
 
-    final hcFuture = _hc
+    // `null`, NOT 0, is the failure sentinel — the same one Google Fit uses
+    // below. This matters more than it looks: a slow or throwing Health
+    // Connect read used to collapse to the integer 0, which passes the
+    // `>= 0` validity check but fails the `> 0` test in the priority pick,
+    // so a 3-second hiccup was indistinguishable from "you walked zero
+    // steps" and silently handed the aggregate to the native pedometer.
+    // Native reads HIGH when its stored day-baseline has drifted, that
+    // inflated number got written to `step_logs`, and the positive delta
+    // ratcheted `profiles.total_steps_all_time` — which never follows a
+    // revision back DOWN. One slow call permanently inflated every live
+    // battle score by whatever native happened to be drifting by.
+    final Future<int?> hcFuture = _hc
         .getTodaySteps()
-        .timeout(_hcTimeout, onTimeout: () => 0)
-        .catchError((_) => 0);
+        .then<int?>((v) => v)
+        .timeout(_hcTimeout, onTimeout: () => null)
+        .catchError((_) => null);
 
     final fitFuture = _fit.isEnabled
         ? _fit
@@ -155,7 +286,9 @@ class StepSourceAggregator {
       fitFuture,
     ]);
     final nativeRaw = results[0] as int;
-    final hcRaw = results[1] as int;
+    // Nullable: `null` means "Health Connect did not answer", which is a
+    // different fact from "Health Connect answered zero".
+    final hcRaw = results[1] as int?;
     final fitRaw = results[2] as int?;
 
     final nativeLatency = DateTime.now().difference(nativeStart);
@@ -163,13 +296,46 @@ class StepSourceAggregator {
     final fitLatency = DateTime.now().difference(fitStart);
 
     // -------------------------------------------------------------------
-    // Sanity-check each source. A reading > _perDayMax can't be a real
-    // human walking — almost always a corrupt cumulative baseline. Mark
-    // the source as errored so it isn't considered for the aggregate.
+    // Track whether Health Connect is KNOWN to work here, so a non-answer
+    // can be told apart from "this device has no Health Connect".
+    //
+    // Two independent signals, OR'd, because either alone has a blind spot:
+    //   • `_hcHasAnswered` — HC has answered at least once in this process.
+    //     Accurate, but a fresh background isolate starts without it.
+    //   • `_hc.isAuthorized` — the cached permission flag. Covers the fresh
+    //     isolate, but is false until something calls `hasPermissions()`.
+    // If neither is set we fail OPEN (fall back as before), so a device
+    // genuinely without Health Connect is unaffected.
     // -------------------------------------------------------------------
-    final nativeValid = nativeRaw >= 0 && nativeRaw <= _perDayMax;
-    final hcValid = hcRaw >= 0 && hcRaw <= _perDayMax;
-    final fitValid = fitRaw == null || (fitRaw >= 0 && fitRaw <= _perDayMax);
+    if (hcRaw != null) {
+      _hcHasAnswered = true;
+      _hcConsecutiveFailures = 0;
+    } else {
+      _hcConsecutiveFailures++;
+    }
+    final hcKnownToWork = _hcHasAnswered || _hc.isAuthorized;
+
+    final pick = pickAggregate(
+      hcSteps: hcRaw,
+      nativeSteps: nativeRaw,
+      fitSteps: fitRaw,
+      hcKnownToWork: hcKnownToWork,
+      hcConsecutiveFailures: _hcConsecutiveFailures,
+      perDayMax: _perDayMax,
+    );
+    final nativeValid = pick.nativeValid;
+    final hcValid = pick.hcValid;
+    final fitValid = pick.fitValid;
+
+    if (pick.suppressed) {
+      AppLogger.health.w('aggregator:hcFailedNoFallback', fields: {
+        'consecutiveFailures': _hcConsecutiveFailures,
+        'cap': kHcFailuresBeforeFallback,
+        'nativeWouldHaveReported': nativeRaw,
+        'hcLatencyMs': hcLatency.inMilliseconds,
+        'note': 'skipping this tick rather than writing native drift',
+      });
+    }
 
     if (!nativeValid) {
       AppLogger.health.w('aggregator:sourceRejected', fields: {
@@ -200,6 +366,7 @@ class StepSourceAggregator {
     // -------------------------------------------------------------------
     if (nativeValid &&
         hcValid &&
+        hcRaw != null &&
         hcRaw > 0 &&
         nativeRaw - hcRaw > _nativeDriftFromHCToRepair) {
       AppLogger.health.w('aggregator:nativeBaselineDrift', fields: {
@@ -212,19 +379,10 @@ class StepSourceAggregator {
       _native.repairBaselineFromTrustedSource(trustedTodaySteps: hcRaw);
     }
 
-    // -------------------------------------------------------------------
-    // Pick the winner: HC first, then native, then Fit.
-    // -------------------------------------------------------------------
-    int aggregate;
-    if (hcValid && hcRaw > 0) {
-      aggregate = hcRaw;
-    } else if (nativeValid && nativeRaw > 0) {
-      aggregate = nativeRaw;
-    } else if (fitValid && (fitRaw ?? 0) > 0) {
-      aggregate = fitRaw!;
-    } else {
-      aggregate = 0;
-    }
+    // The winner was decided above by [pickAggregate] — see its doc for the
+    // priority order and why an absent source is skipped rather than scored
+    // as zero.
+    final aggregate = pick.steps;
 
     String? nativeErr;
     if (!nativeValid) {
@@ -235,7 +393,15 @@ class StepSourceAggregator {
     }
 
     String? hcErr;
-    if (!hcValid) {
+    if (hcRaw == null) {
+      // Absent, not zero. Distinguished here so the step-sources screen and
+      // the hourly source log can tell a hiccup from an empty day.
+      if (pick.suppressed) {
+        hcErr = 'no_answer_tick_skipped';
+      } else {
+        hcErr = hcLatency >= _hcTimeout ? 'timeout' : 'unavailable';
+      }
+    } else if (!hcValid) {
       hcErr = 'invalid_value_$hcRaw';
     } else if (hcLatency >= _hcTimeout) {
       hcErr = 'timeout';
@@ -253,7 +419,11 @@ class StepSourceAggregator {
       // so the dashboard never shows the rejected number as if it were
       // real. Invalid reads collapse to 0 here.
       nativeSteps: nativeValid ? nativeRaw : 0,
-      healthConnectSteps: hcValid ? hcRaw : 0,
+      // Stays a non-nullable `int` on purpose: every consumer tests
+      // `healthConnectSteps > 0` to mean "HC has data", and an absent read
+      // collapsing to 0 is exactly that. `healthConnectError` carries the
+      // absent-vs-empty distinction for anything that needs it.
+      healthConnectSteps: hcValid ? (hcRaw ?? 0) : 0,
       googleFitSteps: fitValid ? fitRaw : null,
       aggregate: aggregate,
       nativeLatency: nativeLatency,
