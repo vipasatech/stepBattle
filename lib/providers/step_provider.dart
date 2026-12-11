@@ -207,6 +207,7 @@ final stepSyncProvider = FutureProvider.family<void, String>((ref, userId) async
       userId: userId,
       steps: steps,
       source: source,
+      reading: reading,
     );
   }
 });

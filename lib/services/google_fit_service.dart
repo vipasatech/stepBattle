@@ -155,7 +155,6 @@ class GoogleFitService {
   /// "source unavailable" (not zero).
   Future<int?> getTodaySteps() async {
     if (!isEnabled) {
-      AppLogger.health.t('googleFit:disabled');
       return null;
     }
 
@@ -222,11 +221,10 @@ class GoogleFitService {
         }
       }
       _lastError = null;
-      AppLogger.health.d('googleFit:getTodaySteps', fields: {'steps': total});
       return total;
     } catch (e, s) {
       _lastError = e.toString();
-      AppLogger.health.e('googleFit:getTodaySteps:failed', error: e, stack: s);
+      AppLogger.health.e('sync:fitFailed', error: e, stack: s);
       return null;
     }
   }
@@ -240,7 +238,6 @@ class GoogleFitService {
   /// fall through to the time-proportional estimator.
   Future<int?> getStepsForDate(DateTime date) async {
     if (!isEnabled) {
-      AppLogger.health.t('googleFit:disabled');
       return null;
     }
     final token = await _accessToken();

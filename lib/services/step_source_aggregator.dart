@@ -358,7 +358,7 @@ class StepSourceAggregator {
     final fitValid = pick.fitValid;
 
     if (pick.suppressed) {
-      AppLogger.health.w('aggregator:hcFailedNoFallback', fields: {
+      AppLogger.health.w('sync:sourceSilent', fields: {
         'consecutiveFailures': _hcConsecutiveFailures,
         'cap': kHcFailuresBeforeFallback,
         'nativeWouldHaveReported': nativeRaw,
@@ -367,25 +367,14 @@ class StepSourceAggregator {
       });
     }
 
-    if (!nativeValid) {
-      AppLogger.health.w('aggregator:sourceRejected', fields: {
-        'source': 'native',
-        'value': nativeRaw,
-        'reason': 'exceeds_per_day_max_$_perDayMax',
-      });
-    }
-    if (!hcValid) {
-      AppLogger.health.w('aggregator:sourceRejected', fields: {
-        'source': 'health_connect',
-        'value': hcRaw,
-        'reason': 'exceeds_per_day_max_$_perDayMax',
-      });
-    }
-    if (!fitValid) {
-      AppLogger.health.w('aggregator:sourceRejected', fields: {
-        'source': 'google_fit',
-        'value': fitRaw,
-        'reason': 'exceeds_per_day_max_$_perDayMax',
+    // ONE entry listing every source that blew the cap, instead of
+    // three near-identical ones. Rare by construction, never noise.
+    if (!nativeValid || !hcValid || !fitValid) {
+      AppLogger.health.w('sync:sourceRejected', fields: {
+        'cap': _perDayMax,
+        if (!nativeValid) 'native': nativeRaw,
+        if (!hcValid) 'hc': hcRaw,
+        if (!fitValid) 'fit': fitRaw,
       });
     }
 
@@ -399,7 +388,7 @@ class StepSourceAggregator {
         hcRaw != null &&
         hcRaw > 0 &&
         nativeRaw - hcRaw > _nativeDriftFromHCToRepair) {
-      AppLogger.health.w('aggregator:nativeBaselineDrift', fields: {
+      AppLogger.health.w('sync:nativeBaselineDrift', fields: {
         'native': nativeRaw,
         'hc': hcRaw,
         'drift': nativeRaw - hcRaw,

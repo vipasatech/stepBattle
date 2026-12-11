@@ -505,6 +505,7 @@ class _MainShellState extends ConsumerState<MainShell>
             userId: uid,
             steps: reading.aggregate,
             source: source,
+            reading: reading,
           );
     } catch (_) {
       // Sync failures should never crash the UI shell.

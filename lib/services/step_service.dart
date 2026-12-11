@@ -9,6 +9,7 @@ import 'google_fit_service.dart';
 import 'health_service.dart';
 import 'mission_service.dart';
 import 'native_step_service.dart';
+import 'step_source_aggregator.dart';
 import 'perfect_month_service.dart';
 import 'xp_service.dart';
 
@@ -51,23 +52,44 @@ class StepService {
   // MAIN SYNC
   // ---------------------------------------------------------------------------
 
+  /// Monotonic tick counter, and when the previous tick ran. Instance state,
+  /// so a fresh background isolate starts clean — correct, because it has no
+  /// previous tick of its own to measure against.
+  int _tick = 0;
+  DateTime? _lastTickAt;
+
+  /// Fastest cadence a human sustains, in steps per second. Sprinters peak
+  /// near 4.4. Anything above this across a multi-second gap is a sensor
+  /// artefact, not a walk — and it is the signal both historical pedometer
+  /// blowups would have tripped, while sailing straight through the
+  /// 100,000-step caps.
+  static const double _maxHumanStepsPerSecond = 5.0;
+
+  /// [reading] is optional and used ONLY to enrich the canonical `sync` log
+  /// line with the per-source breakdown that produced [steps]. Pass it where
+  /// you have it — without it the line still records the outcome, just not
+  /// which source won or what the others said.
   Future<void> syncSteps({
     required String userId,
     required int steps,
     required String source,
+    StepReading? reading,
   }) async {
-    final today = DateFormat('yyyy-MM-dd').format(DateTime.now());
+    final startedAt = DateTime.now();
+    final today = DateFormat('yyyy-MM-dd').format(startedAt);
     final calories = (steps * AppConstants.caloriesPerStep).round();
 
-    AppLogger.step.i('syncSteps:start', fields: {
-      'userId': userId,
-      'steps': steps,
-      'source': source,
-      'today': today,
-    });
+    final tick = ++_tick;
+    final sinceLast = _lastTickAt == null
+        ? null
+        : startedAt.difference(_lastTickAt!).inSeconds;
+    _lastTickAt = startedAt;
 
+    // Names the stage that threw, so `sync:failed` says WHERE rather than
+    // just that the tick died.
+    var phase = 'stepLog';
     try {
-      await _writeStepLog(
+      final write = await _writeStepLog(
         userId: userId,
         today: today,
         steps: steps,
@@ -79,30 +101,88 @@ class StepService {
       // updated by a DB trigger on step_logs insert; we just read
       // the fresh values and pay out first-7 / every-30-day bonuses
       // if the user crossed a new threshold.
+      phase = 'streakMilestone';
       await _awardStreakMilestoneXP(userId: userId);
 
       // Perfect-month XP — tier-scaled bonus for a calendar month
       // with `step_count > 0` on every day. Idempotent (guarded by
       // profiles.last_perfect_month_awarded), safe to call every
       // sync — short-circuits quickly on months we've already paid.
+      phase = 'perfectMonth';
       await _perfectMonthService.checkAndAward(userId: userId);
 
       // Phase 3 — mission progress.
-      await _propagateToMissions(userId, steps);
+      phase = 'missions';
+      final missions = await _propagateToMissions(userId, steps);
 
-      // Phase 4 — active battles (time-window steps via lifetime baseline).
-      // `steps` is passed for diagnostics only (see the method's doc) — it
-      // takes no part in the propagation arithmetic.
-      await _propagateToActiveBattles(userId, steps);
+      // Phase 4 — active battles. `steps` is diagnostics-only here (see the
+      // method's doc); it takes no part in either scoring formula.
+      phase = 'battles';
+      final battles = await _propagateToActiveBattles(userId, steps);
 
       // Phase 6 — clan member's `steps_today` (the dashboard ranks members
       // by this).
-      await _propagateToClan(userId, steps);
+      phase = 'clan';
+      final inClan = await _propagateToClan(userId, steps);
 
-      AppLogger.step.i('syncSteps:done', fields: {'userId': userId});
+      // Physically-impossible cadence. Warned rather than blocked: by this
+      // point the write has happened, and a false positive must not be able
+      // to stall a real user's steps. The warn is the hook a future hard
+      // gate can be built on once we have field data on how often it fires.
+      final rate = (sinceLast != null && sinceLast > 0 && write.delta > 0)
+          ? write.delta / sinceLast
+          : null;
+      if (rate != null && rate > _maxHumanStepsPerSecond) {
+        AppLogger.step.w('sync:impossibleRate', fields: {
+          'tick': tick,
+          'delta': write.delta,
+          'seconds': sinceLast,
+          'stepsPerSec': rate.toStringAsFixed(1),
+          'limit': _maxHumanStepsPerSecond,
+          'source': source,
+        });
+      }
+
+      // ---- THE CANONICAL LINE -------------------------------------------
+      // One entry per tick carrying the whole decision. This replaces ~15
+      // narrow entries; at 1/tick the 500-slot ring buffer spans hours
+      // instead of ~30 minutes, so the in-app viewer can actually reach
+      // back to when a problem started.
+      //
+      // `natGap` is the drift canary: native minus the value we accepted.
+      // A persistent positive value is a poisoned pedometer baseline, and
+      // it is the single number whose absence made the 2026-12-11
+      // battle-score drift invisible.
+      AppLogger.step.i('sync', fields: {
+        'tick': tick,
+        'ms': DateTime.now().difference(startedAt).inMilliseconds,
+        'since': sinceLast,
+        'rate': rate?.toStringAsFixed(1),
+        'src': source,
+        'agg': steps,
+        if (reading != null) 'hc': reading.healthConnectError ?? reading.healthConnectSteps,
+        if (reading != null) 'hcMs': reading.healthConnectLatency.inMilliseconds,
+        if (reading != null) 'fit': reading.googleFitError ?? reading.googleFitSteps,
+        if (reading != null) 'nat': reading.nativeError ?? reading.nativeSteps,
+        if (reading != null) 'natMs': reading.nativeLatency.inMilliseconds,
+        if (reading != null) 'natGap': reading.nativeSteps - steps,
+        'prev': write.prev,
+        'delta': write.delta,
+        'logged': write.written,
+        'life': battles.lifetime,
+        'battles': battles.lines,
+        'missions': missions,
+        'clan': inClan,
+      });
     } catch (e, s) {
-      AppLogger.step.e('syncSteps:failed',
-          fields: {'userId': userId, 'steps': steps},
+      AppLogger.step.e('sync:failed',
+          fields: {
+            'tick': tick,
+            'phase': phase,
+            'userId': userId,
+            'steps': steps,
+            'source': source,
+          },
           error: e,
           stack: s);
       rethrow;
@@ -113,7 +193,10 @@ class StepService {
   // step_logs upsert + profile lifetime counter
   // ---------------------------------------------------------------------------
 
-  Future<void> _writeStepLog({
+  /// Returns what happened, for the caller's canonical `sync` line, instead
+  /// of logging a line of its own. `written` is false when the absurd-delta
+  /// gate discarded the write.
+  Future<({int prev, int delta, bool written})> _writeStepLog({
     required String userId,
     required String today,
     required int steps,
@@ -130,29 +213,21 @@ class StepService {
     final previousSteps = (existing?['step_count'] as num?)?.toInt() ?? 0;
     final delta = steps - previousSteps;
 
-    AppLogger.step.d('writeStepLog', fields: {
-      'userId': userId,
-      'date': today,
-      'previousSteps': previousSteps,
-      'newSteps': steps,
-      'delta': delta,
-    });
-
     // Sanity gate: a single sync should never move today's count by more
     // than `_perSyncMaxDelta`. A larger jump means the source was
     // corrupted (the 40k/80k bug we saw with a poisoned native baseline)
     // — skip the write entirely so the lifetime counter doesn't get
     // polluted. The aggregator will repair the source on the next pass.
     if (delta.abs() > _perSyncMaxDelta) {
-      AppLogger.step.w('writeStepLog:absurdDelta', fields: {
-        'userId': userId,
+      AppLogger.step.w('sync:absurdDelta', fields: {
         'date': today,
-        'previousSteps': previousSteps,
-        'newSteps': steps,
+        'prev': previousSteps,
+        'new': steps,
         'delta': delta,
         'cap': _perSyncMaxDelta,
+        'note': 'write discarded, step_logs unchanged',
       });
-      return;
+      return (prev: previousSteps, delta: delta, written: false);
     }
 
     try {
@@ -185,12 +260,6 @@ class StepService {
           'total_steps_all_time': lifetime + delta,
           'last_active_at': DateTime.now().toUtc().toIso8601String(),
         }).eq('id', userId);
-        AppLogger.step.d('writeStepLog:lifetimeAdvanced', fields: {
-          'date': today,
-          'before': lifetime,
-          'after': lifetime + delta,
-          'delta': delta,
-        });
       } else if (delta < 0) {
         // The source revised today's count DOWN (a priority switch in
         // StepSourceAggregator, HC → native → Fit, can do this). `step_logs`
@@ -200,19 +269,21 @@ class StepService {
         // moment the battle cards read HIGH against the Home card by
         // `-delta` until the source catches back up. Logged explicitly
         // because it is otherwise invisible: nothing fails and nothing warns.
-        AppLogger.step.w('writeStepLog:lifetimeHeld', fields: {
+        AppLogger.step.w('sync:lifetimeHeld', fields: {
           'date': today,
-          'previousSteps': previousSteps,
-          'newSteps': steps,
+          'prev': previousSteps,
+          'new': steps,
           'delta': delta,
           'note': 'total_steps_all_time not decremented (high-water mark)',
         });
       }
     } catch (e, s) {
-      AppLogger.step.e('writeStepLog:failed',
+      AppLogger.step.e('sync:stepLogFailed',
           fields: {'userId': userId, 'date': today}, error: e, stack: s);
       rethrow;
     }
+
+    return (prev: previousSteps, delta: delta, written: true);
   }
 
   // ---------------------------------------------------------------------------
@@ -377,7 +448,14 @@ class StepService {
   /// because `step_logs` (already written by [_writeStepLog] earlier in this
   /// same [syncSteps] call) is the authoritative per-day value even when the
   /// absurd-delta gate rejected this tick's reading.
-  Future<void> _propagateToActiveBattles(
+  /// Returns the lifetime counter it read (the caller's canonical `sync`
+  /// line reports it, so no extra query is needed) and one compact
+  /// descriptor per battle touched:
+  ///
+  ///   `9e8f:D:3438:drift+517`   daily — score, and the drift this fix is
+  ///                             absorbing vs the old baseline arithmetic
+  ///   `0013:M:174`              multi-day — score from lifetime − baseline
+  Future<({int lifetime, List<String> lines})> _propagateToActiveBattles(
     String userId,
     int todaySteps,
   ) async {
@@ -386,11 +464,11 @@ class StepService {
     // when a step-sync tick outlives a sign-out).
     final authUid = _supabase.auth.currentUser?.id;
     if (authUid == null || authUid != userId) {
-      AppLogger.battle.w('propagateStepsToBattles:skipStaleUser', fields: {
+      AppLogger.battle.w('sync:battleSkipStaleUser', fields: {
         'requested': userId,
         'authUid': authUid,
       });
-      return;
+      return (lifetime: 0, lines: const <String>[]);
     }
     try {
       // Read this user's lifetime counter — single profile lookup.
@@ -431,8 +509,8 @@ class StepService {
         return value;
       }
 
-      int updated = 0;
       int healed = 0;
+      final lines = <String>[];
       for (final r in rows as List) {
         final m = r as Map<String, dynamic>;
         final battleId = m['battle_id'] as String;
@@ -448,27 +526,22 @@ class StepService {
         // at zero) rather than continuing to patch around it.
         if (seriesId != null && competingDate != null) {
           final logged = await loggedStepsFor(competingDate);
-          AppLogger.battle.d('battle:stepsPropagated', fields: {
-            'battleId': battleId,
-            'mode': 'daily_step_logs',
-            'competingDate': competingDate,
-            'battleSteps': logged,
-            'todaySteps': todaySteps,
-            'lifetime': lifetime,
-            'baseline': rawBaseline?.toInt(),
-            // What the old arithmetic would have shown. A non-zero gap
-            // against `battleSteps` is drift this fix is now absorbing;
-            // it should trend to zero once no source over-reads.
-            'legacyWouldShow': rawBaseline == null
-                ? null
-                : (lifetime - rawBaseline.toInt()).clamp(0, lifetime),
-          });
+          // `drift` is what the OLD baseline arithmetic would have shown
+          // minus what step_logs actually says. It should trend to zero
+          // once no source over-reads; a persistent value means a poisoned
+          // pedometer baseline is still being banked into the lifetime
+          // counter, even though daily scoring no longer reads it.
+          final legacy = rawBaseline == null
+              ? null
+              : (lifetime - rawBaseline.toInt()).clamp(0, lifetime);
+          final drift = legacy == null ? null : legacy - logged;
+          lines.add('${battleId.substring(0, 4)}:D:$logged'
+              '${drift == null || drift == 0 ? '' : ':drift${drift > 0 ? '+' : ''}$drift'}');
           await _supabase
               .from('battle_participants')
               .update({'current_steps': logged})
               .eq('battle_id', battleId)
               .eq('user_id', userId);
-          updated++;
           continue;
         }
 
@@ -476,7 +549,7 @@ class StepService {
           // Accepted daily row with no competing_date. Shouldn't happen —
           // 0046 sets it on accept — but fall through to the lifetime path
           // rather than writing a 0 that would wipe a live score.
-          AppLogger.battle.w('battle:dailyMissingCompetingDate', fields: {
+          AppLogger.battle.w('sync:battleMissingCompetingDate', fields: {
             'battleId': battleId,
             'seriesId': seriesId,
           });
@@ -508,7 +581,7 @@ class StepService {
               .eq('battle_id', battleId)
               .eq('user_id', userId);
           healed++;
-          AppLogger.battle.i('battle:baselineAutoHealed', fields: {
+          AppLogger.battle.i('sync:battleBaselineHealed', fields: {
             'battleId': battleId,
             'baseline': lifetime,
           });
@@ -518,46 +591,29 @@ class StepService {
         final baseline = rawBaseline.toInt();
         final battleSteps = (lifetime - baseline).clamp(0, lifetime);
 
-        // Logged BEFORE the write so the numbers survive a failed update
-        // (the catch below only reports `userId`).
-        //
-        // `drift` here is EXPECTED to be non-zero and means nothing on its
-        // own: a multi-day battle legitimately counts steps from days before
-        // today. It is logged only so the two scoring models read the same
-        // way side by side in the diagnostics viewer.
-        AppLogger.battle.d('battle:stepsPropagated', fields: {
-          'battleId': battleId,
-          'mode': 'multiday_lifetime_baseline',
-          'baseline': baseline,
-          'lifetime': lifetime,
-          'battleSteps': battleSteps,
-          'todaySteps': todaySteps,
-          'drift': battleSteps - todaySteps,
-        });
+        // No drift field here: a multi-day battle legitimately counts steps
+        // from days before today, so a gap against `todaySteps` is expected
+        // and means nothing.
+        lines.add('${battleId.substring(0, 4)}:M:$battleSteps');
 
         await _supabase
             .from('battle_participants')
             .update({'current_steps': battleSteps})
             .eq('battle_id', battleId)
             .eq('user_id', userId);
-        updated++;
       }
 
       if (healed > 0) {
-        AppLogger.battle.i('propagateStepsToBattles:autoHealed',
+        AppLogger.battle.i('sync:battleBaselineHealed',
             fields: {'userId': userId, 'count': healed});
       }
 
-      AppLogger.battle.d('propagateStepsToBattles', fields: {
-        'userId': userId,
-        'lifetime': lifetime,
-        'todaySteps': todaySteps,
-        'battlesUpdated': updated,
-      });
+      return (lifetime: lifetime, lines: lines);
     } catch (e, s) {
-      AppLogger.battle.e('propagateStepsToBattles:failed',
+      AppLogger.battle.e('sync:battlesFailed',
           fields: {'userId': userId}, error: e, stack: s);
       // Don't rethrow — same rationale as missions.
+      return (lifetime: 0, lines: const <String>[]);
     }
   }
 
@@ -586,7 +642,9 @@ class StepService {
   // clan, this is a no-op.
   // ---------------------------------------------------------------------------
 
-  Future<void> _propagateToClan(String userId, int todaySteps) async {
+  /// Returns true when the user is in a clan and the row was bumped.
+  /// Reports to the caller's canonical `sync` line instead of logging.
+  Future<bool> _propagateToClan(String userId, int todaySteps) async {
     try {
       final profile = await _supabase
           .from('profiles')
@@ -594,21 +652,18 @@ class StepService {
           .eq('id', userId)
           .maybeSingle();
       final clanId = profile?['clan_id'] as String?;
-      if (clanId == null || clanId.isEmpty) {
-        AppLogger.clan.t('propagateToClan:noClan', fields: {'userId': userId});
-        return;
-      }
+      if (clanId == null || clanId.isEmpty) return false;
       await _supabase
           .from('clan_members')
           .update({'steps_today': todaySteps})
           .eq('clan_id', clanId)
           .eq('user_id', userId);
-      AppLogger.clan.d('propagateToClan:done',
-          fields: {'userId': userId, 'clanId': clanId, 'steps': todaySteps});
+      return true;
     } catch (e, s) {
-      AppLogger.clan.e('propagateToClan:failed',
+      AppLogger.clan.e('sync:clanFailed',
           fields: {'userId': userId}, error: e, stack: s);
       // Don't rethrow — clan propagation isn't critical to step sync.
+      return false;
     }
   }
 
@@ -621,7 +676,9 @@ class StepService {
   // completion transition.
   // ---------------------------------------------------------------------------
 
-  Future<void> _propagateToMissions(String userId, int todaySteps) async {
+  /// Returns how many step-category mission rows were touched. Reports to
+  /// the caller's canonical `sync` line instead of logging per mission.
+  Future<int> _propagateToMissions(String userId, int todaySteps) async {
     // Auth-identity guard. `_upsertProgress` writes rows keyed by
     // `user_id = userId`, and RLS enforces `user_id = auth.uid()`.
     // If `userId` comes from a stale reference (typical case: user
@@ -631,11 +688,11 @@ class StepService {
     // when the caller's userId doesn't match the current session.
     final authUid = _supabase.auth.currentUser?.id;
     if (authUid == null || authUid != userId) {
-      AppLogger.mission.w('propagateSteps:skipStaleUser', fields: {
+      AppLogger.mission.w('sync:missionSkipStaleUser', fields: {
         'requested': userId,
         'authUid': authUid,
       });
-      return;
+      return 0;
     }
     final today = DateFormat('yyyy-MM-dd').format(DateTime.now());
     final weekStart = _weekStart();
@@ -674,16 +731,15 @@ class StepService {
           .map((m) => m.missionId)
           .toList();
 
-      AppLogger.mission.i('propagateSteps:start', fields: {
-        'userId': userId,
-        'todaySteps': todaySteps,
-        'weeklyTotal': weeklyTotal,
-        'today': today,
-        'weekStart': weekStart,
-        'dailyStepMissions': dailySteps.map((m) => m.missionId).toList(),
-        'weeklyStepMissions': weeklySteps.map((m) => m.missionId).toList(),
-        if (skippedOffWindow.isNotEmpty) 'skippedOffWindow': skippedOffWindow,
-      });
+      // Anomaly only. The normal counts ride on the canonical `sync` line;
+      // a mission silently earning nothing because it is outside its
+      // scheduling window is the case that needs saying out loud.
+      if (skippedOffWindow.isNotEmpty) {
+        AppLogger.mission.w('sync:missionOffWindow', fields: {
+          'missions': skippedOffWindow,
+          'today': today,
+        });
+      }
 
       for (final m in dailySteps) {
         await _upsertProgress(
@@ -702,14 +758,15 @@ class StepService {
         );
       }
 
-      AppLogger.mission.i('propagateSteps:done', fields: {'userId': userId});
+      return dailySteps.length + weeklySteps.length;
     } catch (e, s) {
-      AppLogger.mission.e('propagateSteps:failed',
+      AppLogger.mission.e('sync:missionsFailed',
           fields: {'userId': userId, 'todaySteps': todaySteps},
           error: e,
           stack: s);
       // Don't rethrow — failing mission propagation shouldn't abort the
       // whole step sync; the next sync will retry.
+      return 0;
     }
   }
 
@@ -730,8 +787,6 @@ class StepService {
           .eq('period_start', periodStart)
           .maybeSingle();
 
-      final priorValue =
-          (existing?['current_value'] as num?)?.toInt() ?? 0;
       final wasCompleted = existing?['is_completed'] as bool? ?? false;
       final reachedTarget = currentValue >= mission.targetValue;
       // Completion is monotonic-true: once a mission is done for a period
@@ -740,19 +795,6 @@ class StepService {
       // poisoned native=40543 — XP got awarded on the spike and the
       // mission then un-completed). Keep XP, keep the green checkmark.
       final nowCompleted = wasCompleted || reachedTarget;
-
-      AppLogger.mission.d('upsertProgress', fields: {
-        'userId': userId,
-        'missionId': mission.missionId,
-        'periodStart': periodStart,
-        'priorValue': priorValue,
-        'currentValue': currentValue,
-        'targetValue': mission.targetValue,
-        'wasCompleted': wasCompleted,
-        'reachedTarget': reachedTarget,
-        'nowCompleted': nowCompleted,
-        'existed': existing != null,
-      });
 
       await _supabase.from('user_mission_progress').upsert(
         {
@@ -783,7 +825,7 @@ class StepService {
         );
       }
     } catch (e, s) {
-      AppLogger.mission.e('upsertProgress:failed',
+      AppLogger.mission.e('sync:missionUpsertFailed',
           fields: {
             'userId': userId,
             'missionId': mission.missionId,

@@ -119,7 +119,7 @@ class HealthService {
 
     final fetched = await _tryGetSteps(midnight, now);
     if (fetched == null) {
-      AppLogger.health.w('getTodaySteps:fetchFailed',
+      AppLogger.health.w('sync:hcFetchFailed',
           fields: {'lastKnown': _lastKnownTodaySteps});
       // Fetch failed (background restriction, offline, etc.) — keep last value.
       return _lastKnownTodaySteps;
@@ -129,13 +129,12 @@ class HealthService {
     // than what we've already seen today (avoids weird Samsung/Health Connect
     // transient readings that flicker to 0).
     if (fetched < _lastKnownTodaySteps) {
-      AppLogger.health.t('getTodaySteps:nonMonotonic',
+      AppLogger.health.w('sync:hcNonMonotonic',
           fields: {'fetched': fetched, 'lastKnown': _lastKnownTodaySteps});
       return _lastKnownTodaySteps;
     }
 
     _lastKnownTodaySteps = fetched;
-    AppLogger.health.d('getTodaySteps', fields: {'steps': fetched});
     return fetched;
   }
 

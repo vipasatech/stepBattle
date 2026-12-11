@@ -352,7 +352,12 @@ Future<void> headlessStepSync() async {
     await StepService(
       missionService: MissionService(),
       xpService: XPService(),
-    ).syncSteps(userId: uid, steps: reading.aggregate, source: source);
+    ).syncSteps(
+      userId: uid,
+      steps: reading.aggregate,
+      source: source,
+      reading: reading,
+    );
 
     // 6. Push fresh values to the home-screen widget. Non-fatal — the sync
     //    is the important bit; widget freshness is best-effort.
@@ -506,6 +511,7 @@ Future<bool> _runIosHealthBackgroundSync() async {
       userId: uid,
       steps: reading.aggregate,
       source: health.sourceName,
+      reading: reading,
     );
 
     AppLogger.step.i('iosHealthSync:done', fields: {
