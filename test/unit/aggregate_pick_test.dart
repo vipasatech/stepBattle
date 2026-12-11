@@ -42,17 +42,34 @@ void main() {
       expect(r.suppressed, isFalse);
     });
 
-    test('native wins on a device with no Health Connect', () {
+    test('Fit OUTRANKS native — native is the last resort', () {
+      // Changed 2026-12-11. Native used to win here. Both platform
+      // aggregators now outrank the raw sensor, because the sensor's figure
+      // is derived from a stored day-baseline that can be poisoned without
+      // bound or warning, and HC/Fit report an already-reconciled number.
       final r = pick(hc: null, native: 1676, fit: 900);
+      expect(r.steps, 900);
+      expect(r.winner, StepSourceWinner.googleFit);
+      expect(r.suppressed, isFalse);
+    });
+
+    test('native wins when it is all the device has', () {
+      final r = pick(hc: null, native: 1676, fit: null);
       expect(r.steps, 1676);
       expect(r.winner, StepSourceWinner.native);
       expect(r.suppressed, isFalse);
     });
 
-    test('Fit wins only when both others are absent or zero', () {
+    test('Fit wins when HC is absent and native reads zero', () {
       final r = pick(hc: null, native: 0, fit: 900);
       expect(r.steps, 900);
       expect(r.winner, StepSourceWinner.googleFit);
+    });
+
+    test('HC still outranks Fit', () {
+      final r = pick(hc: 1159, native: 1676, fit: 900);
+      expect(r.steps, 1159);
+      expect(r.winner, StepSourceWinner.healthConnect);
     });
 
     test('nothing anywhere reports zero, not a crash', () {
@@ -75,9 +92,19 @@ void main() {
       expect(r.suppressed, isTrue);
     });
 
-    test('suppresses Fit as well, not just native', () {
+    test('does NOT suppress when Fit answered — Fit is trusted', () {
+      // The suppression exists to keep the raw sensor out, not to throw away
+      // a reconciled reading. Fit is checked BEFORE the suppression branch.
       final r = pick(hc: null, native: 0, fit: 4000, hcKnownToWork: true);
+      expect(r.steps, 4000);
+      expect(r.winner, StepSourceWinner.googleFit);
+      expect(r.suppressed, isFalse);
+    });
+
+    test('suppresses when HC and Fit are both silent', () {
+      final r = pick(hc: null, native: 1676, fit: null, hcKnownToWork: true);
       expect(r.steps, 0);
+      expect(r.winner, StepSourceWinner.none);
       expect(r.suppressed, isTrue);
     });
 

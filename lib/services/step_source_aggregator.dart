@@ -65,10 +65,31 @@ const int kHcFailuresBeforeFallback = 3;
 /// `profiles.total_steps_all_time` — a high-water mark that never follows a
 /// revision back down.
 ///
-/// Priority is Health Connect → native → Google Fit, unchanged. What changed
-/// is that an ABSENT source is skipped rather than scored as zero, and that
-/// a known-working Health Connect failing to answer suppresses the fallback
-/// entirely for up to [kHcFailuresBeforeFallback] ticks.
+/// Priority, in order (changed 2026-12-11 — native was 2nd, now LAST):
+///
+///   1. Health Connect / HealthKit, if it answered with steps
+///   2. Google Fit, if it answered with steps
+///   3. Health Connect known-working but SILENT → suppress, return 0,
+///      for up to [kHcFailuresBeforeFallback] ticks
+///   4. native pedometer, if valid and > 0
+///   5. nothing → 0
+///
+/// The platform aggregators (1, 2) both outrank the raw sensor because the
+/// sensor is the only source whose number is DERIVED rather than reported:
+/// `TYPE_STEP_COUNTER` is cumulative-since-boot, so today's figure is
+/// `sensorTotal − storedDayBaseline`, and it is that stored baseline which
+/// gets poisoned — by reboots, by sensor batching, by a missed midnight
+/// rollover. When it does, the error is unbounded and silent. This has
+/// shipped twice: 40k–200k values on 2026-05-26, and 17,949 steps against a
+/// real 1,256 on 2026-12-10. Neither tripped the 100,000 caps here or in
+/// `StepService`. Health Connect and Fit report a figure the platform
+/// already reconciled, so they have no equivalent failure mode.
+///
+/// Native is therefore a LAST RESORT: correct to use when it is all the
+/// device has, wrong to prefer when a reconciled source is available.
+///
+/// Note the suppression sits at 3, AFTER Fit — if Health Connect blinks but
+/// Fit answered, we take Fit rather than skipping the tick.
 AggregatePick pickAggregate({
   required int? hcSteps,
   required int nativeSteps,
@@ -92,24 +113,33 @@ AggregatePick pickAggregate({
         suppressed: suppressed,
       );
 
+  // 1 — Health Connect / HealthKit. The authoritative source when present.
   if (hcValid && (hcSteps ?? 0) > 0) {
     return pick(hcSteps!, StepSourceWinner.healthConnect);
   }
 
-  // Health Connect works on this device but gave us nothing this tick.
-  // Decline to substitute: losing one tick's freshness is recoverable,
-  // writing another source's drift is not.
+  // 2 — Google Fit. Also a reconciled platform figure, so it outranks the
+  // raw sensor. In practice this branch is rarely reached: Google retired
+  // the Fit REST API and `GoogleFitService` auto-disables the toggle on a
+  // 403, so Fit is `null` for most users. Kept correct for the ones where
+  // it still answers.
+  if (fitValid && (fitSteps ?? 0) > 0) {
+    return pick(fitSteps!, StepSourceWinner.googleFit);
+  }
+
+  // 3 — Health Connect works on this device but gave us nothing this tick,
+  // and Fit had nothing either. Decline to substitute the sensor: losing
+  // one tick's freshness is recoverable, writing a poisoned baseline into
+  // `total_steps_all_time` is not (that counter never decreases).
   if (hcKnownToWork &&
       hcSteps == null &&
       hcConsecutiveFailures < kHcFailuresBeforeFallback) {
     return pick(0, StepSourceWinner.none, suppressed: true);
   }
 
+  // 4 — native pedometer, last resort. See the priority note above.
   if (nativeValid && nativeSteps > 0) {
     return pick(nativeSteps, StepSourceWinner.native);
-  }
-  if (fitValid && (fitSteps ?? 0) > 0) {
-    return pick(fitSteps!, StepSourceWinner.googleFit);
   }
   return pick(0, StepSourceWinner.none);
 }
