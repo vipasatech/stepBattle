@@ -91,7 +91,9 @@ class StepService {
       await _propagateToMissions(userId, steps);
 
       // Phase 4 — active battles (time-window steps via lifetime baseline).
-      await _propagateToActiveBattles(userId);
+      // `steps` is passed for diagnostics only (see the method's doc) — it
+      // takes no part in the propagation arithmetic.
+      await _propagateToActiveBattles(userId, steps);
 
       // Phase 6 — clan member's `steps_today` (the dashboard ranks members
       // by this).
@@ -183,6 +185,28 @@ class StepService {
           'total_steps_all_time': lifetime + delta,
           'last_active_at': DateTime.now().toUtc().toIso8601String(),
         }).eq('id', userId);
+        AppLogger.step.d('writeStepLog:lifetimeAdvanced', fields: {
+          'date': today,
+          'before': lifetime,
+          'after': lifetime + delta,
+          'delta': delta,
+        });
+      } else if (delta < 0) {
+        // The source revised today's count DOWN (a priority switch in
+        // StepSourceAggregator, HC → native → Fit, can do this). `step_logs`
+        // follows it down via the upsert above, but the lifetime counter
+        // deliberately does NOT — it is a high-water mark. Every active
+        // battle's `current_steps` is derived from that counter, so from this
+        // moment the battle cards read HIGH against the Home card by
+        // `-delta` until the source catches back up. Logged explicitly
+        // because it is otherwise invisible: nothing fails and nothing warns.
+        AppLogger.step.w('writeStepLog:lifetimeHeld', fields: {
+          'date': today,
+          'previousSteps': previousSteps,
+          'newSteps': steps,
+          'delta': delta,
+          'note': 'total_steps_all_time not decremented (high-water mark)',
+        });
       }
     } catch (e, s) {
       AppLogger.step.e('writeStepLog:failed',
@@ -321,7 +345,22 @@ class StepService {
   // continue accumulating across midnight without resetting.
   // ---------------------------------------------------------------------------
 
-  Future<void> _propagateToActiveBattles(String userId) async {
+  /// [todaySteps] is the aggregate this sync tick carried in — the same
+  /// number the Home card renders. It is used for LOGGING ONLY and never
+  /// enters the arithmetic below, which stays purely
+  /// `total_steps_all_time − start_steps_baseline`.
+  ///
+  /// It is logged beside the lifetime counter because the two can legitimately
+  /// disagree, and the disagreement is invisible without seeing both:
+  /// `total_steps_all_time` is a high-water mark (`_writeStepLog` applies the
+  /// delta only `if (delta > 0)`), while the aggregate the Home card shows is a
+  /// priority pick across sources (HC → native → Fit) that CAN be revised
+  /// downward. Once lifetime absorbs a high reading it never gives it back, so
+  /// a daily battle can show more steps than "today".
+  Future<void> _propagateToActiveBattles(
+    String userId,
+    int todaySteps,
+  ) async {
     // Same auth-identity guard as _propagateToMissions — skip when
     // the caller's userId doesn't match the current session (typical
     // when a step-sync tick outlives a sign-out).
@@ -394,6 +433,26 @@ class StepService {
 
         final baseline = rawBaseline.toInt();
         final battleSteps = (lifetime - baseline).clamp(0, lifetime);
+
+        // Logged BEFORE the write so the numbers survive a failed update
+        // (the catch below only reports `userId`).
+        //
+        // `drift` is the whole point of this line: for a DAILY battle the
+        // baseline is captured at activation, so `battleSteps` should equal
+        // today's steps and `drift` should be 0. A positive drift means
+        // `total_steps_all_time` is holding a reading that the live source
+        // has since revised down — the battle card will read HIGH against
+        // the Home card by exactly that amount. For a multi-day battle a
+        // non-zero drift is expected and means nothing.
+        AppLogger.battle.d('battle:stepsPropagated', fields: {
+          'battleId': battleId,
+          'baseline': baseline,
+          'lifetime': lifetime,
+          'battleSteps': battleSteps,
+          'todaySteps': todaySteps,
+          'drift': battleSteps - todaySteps,
+        });
+
         await _supabase
             .from('battle_participants')
             .update({'current_steps': battleSteps})
@@ -410,6 +469,7 @@ class StepService {
       AppLogger.battle.d('propagateStepsToBattles', fields: {
         'userId': userId,
         'lifetime': lifetime,
+        'todaySteps': todaySteps,
         'battlesUpdated': updated,
       });
     } catch (e, s) {
