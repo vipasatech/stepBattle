@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 38 38" width="38" height="38" role="img" aria-label="Quick actions">
+  <!-- Twin-star glyph for the quick-actions button.
+       Geometry traced 1:1 from SparkleShape in
+       Ultramind/BottomNavBar/FeedbackSparkleButton.swift:63.
+       Box 38x38. Big star 0.82 of the box, centred, points on the N/E/S/W
+       axes. Small star 0.27 of the box, top-trailing.
+
+       THIS FILE IS THE DESIGN SOURCE, NOT A BUNDLED ASSET. It is not listed
+       under `flutter: assets:` in pubspec.yaml. The app paints the same two
+       paths through _SparkleTwinPainter in lib/widgets/quick_actions_fab.dart,
+       so any geometry edit here has to be mirrored there (and vice versa).
+
+       Colours are StepBattle tokens, not the Ultramind originals, because the
+       glyph now sits on an AppColors.primary (violet) circle where the old
+       violet small star would have disappeared:
+         big star   #FFFFFF  = AppColors.onPrimary  (was #E2AA6E amber)
+         small star #FBBC04  = AppColors.amber/dark (was #BA9EF0 violet)
+       The painter reads the live tokens, so the small star flips to #D97706
+       on the light theme. The warm-accent-on-neutral relationship of the
+       original is preserved; the two colours are swapped between the stars.
+
+       The original blinked the two stars out of phase — big 0.55<->0.25,
+       small 0.2<->0.5, 2.2s each way, keySplines 0.42 0 0.58 1 (ease-in-out).
+       That is deliberately NOT reproduced: see the note on _SparkleTwin. -->
+  <path fill="#FFFFFF" opacity="1"
+        d="M19 3.42 C20.71 13.86 24.14 17.29 34.58 19 C24.14 20.71 20.71 24.14 19 34.58 C17.29 24.14 13.86 20.71 3.42 19 C13.86 17.29 17.29 13.86 19 3.42 Z"/>
+  <path fill="#FBBC04" opacity="0.9"
+        d="M31.87 2 C32.43 5.44 33.56 6.57 37 7.13 C33.56 7.69 32.43 8.82 31.87 12.26 C31.31 8.82 30.18 7.69 26.74 7.13 C30.18 6.57 31.31 5.44 31.87 2 Z"/>
+</svg>

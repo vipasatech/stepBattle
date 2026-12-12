@@ -78,6 +78,12 @@ class QuickActionsFab extends ConsumerStatefulWidget {
   /// Track's branch index in the shell. Must match `_BottomNavBar._kTrack`.
   static const int kTrackBranch = 2;
 
+  /// Finder handle for the main button. The glyph it paints is a custom
+  /// shape rather than an [IconData], so there's no `find.byIcon` to
+  /// reach it with — tests target this instead. Keeping it public means
+  /// a future glyph change can't silently break them again.
+  static const Key mainButtonKey = Key('quickActionsFab.main');
+
   @override
   ConsumerState<QuickActionsFab> createState() => _QuickActionsFabState();
 }
@@ -89,6 +95,13 @@ const double _kNavVerticalPad = 12; // EdgeInsets.symmetric(vertical: 6)
 const double _kNavSafeMinimum = 8; // SafeArea(minimum: bottom 8)
 
 const double _kFabSize = 56;
+
+/// Side of the glyph box inside the button. Unchanged from the `Icon`
+/// this replaced, so the button's internal padding is identical. The
+/// sparkle's big star fills 0.82 of its box (vs roughly 0.63 for the
+/// Material `+` glyph), so it reads a little larger at the same number
+/// — drop this to ~26 if it wants more air.
+const double _kGlyphSize = 28;
 const double _kMiniSize = 48;
 const double _kFabRight = 16;
 
@@ -107,6 +120,11 @@ const double _kNavScaleCompressed = 0.78;
 /// doesn't fade, but a lone button floating at full strength over
 /// scrolling content reads as detached from it.
 const double _kCompressedOpacity = 0.85;
+
+/// Peak dim behind the open dial. The rows' labels sit on
+/// [AppColors.surface] pills rather than bare on the scrim, so this can
+/// go dark without costing legibility.
+const double _kScrimOpacity = 0.78;
 
 const Duration _kOpenDuration = Duration(milliseconds: 340);
 const Duration _kCloseDuration = Duration(milliseconds: 240);
@@ -350,7 +368,7 @@ class _QuickActionsFabState extends ConsumerState<QuickActionsFab>
                     // nav bar was rewritten to avoid on Android. A flat
                     // dim does the job.
                     child: ColoredBox(
-                      color: Colors.black.withValues(alpha: 0.55 * t),
+                      color: Colors.black.withValues(alpha: _kScrimOpacity * t),
                     ),
                   ),
                 ),
@@ -445,8 +463,20 @@ class _MainButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    // 135° turns the `+` into a `×` without an icon swap, so there's no
-    // crossfade seam in the middle of the rotation.
+    // `AppColors.*` resolves off a global brightness flag rather than an
+    // InheritedWidget, so this button would keep painting the previous
+    // theme's violet and amber after a light/dark toggle unless it
+    // depends on Theme. The read IS the dependency; the value is unused.
+    Theme.of(context);
+
+    // 135° of rotation. On the old `+` this was the whole close
+    // affordance — it became a `×` with no icon swap, so no crossfade
+    // seam mid-rotation. The sparkle keeps it and keeps the trick: the
+    // big star has 4-fold symmetry, so 135° lands it 45° off axis and
+    // its points go from N/E/S/W to the diagonals — the same
+    // plus-to-cross read. The small star swings a visible quarter of
+    // the way round the glyph, which is the state change you actually
+    // notice.
     final turns = Motion.curves.emphasized.transform(t) * (135 / 360);
 
     return Semantics(
@@ -461,6 +491,7 @@ class _MainButton extends StatelessWidget {
           onTap: onTap,
           behavior: HitTestBehavior.opaque,
           child: Container(
+            key: QuickActionsFab.mainButtonKey,
             width: _kFabSize,
             height: _kFabSize,
             decoration: BoxDecoration(
@@ -482,11 +513,7 @@ class _MainButton extends StatelessWidget {
             child: Center(
               child: Transform.rotate(
                 angle: turns * 2 * math.pi,
-                child: Icon(
-                  Icons.add,
-                  size: 28,
-                  color: AppColors.onPrimary,
-                ),
+                child: const _SparkleTwin(size: _kGlyphSize),
               ),
             ),
           ),
@@ -621,4 +648,115 @@ class _Label extends StatelessWidget {
       ),
     );
   }
+}
+
+/// The twin-star glyph on the main button.
+///
+/// Painted rather than loaded from `assets/icons/sparkle-twin.svg`,
+/// which stays on disk as the design source. Three reasons: the asset
+/// isn't registered under `flutter: assets:` and registering it would
+/// pull `flutter_svg` into the shell's hot path for one 28 dp glyph; a
+/// painter takes the live [AppColors] tokens directly instead of
+/// needing a per-star `colorFilter`; and two filled paths cost less per
+/// frame than a parsed picture, which matters on a button that repaints
+/// through every open, close and scroll-driven nav compression.
+///
+/// ── The SVG's blink is deliberately not reproduced
+///
+/// The source blinks its two stars out of phase on a 2.2 s loop. That
+/// is not here, and it isn't an oversight:
+///
+///   * This button is mounted on every tab root. An infinitely
+///     repeating controller would hold a ticker — and so a 60 fps
+///     frame request — open for the entire life of the app, on a
+///     fitness app users leave in the foreground while walking. The
+///     nav bar next to it was rewritten specifically to stop paying
+///     per-frame costs on Android.
+///   * It would hang `pumpAndSettle`, which never returns while an
+///     animation is scheduled. Six existing tests in
+///     `test/widget/quick_actions_fab_test.dart` call it.
+///
+/// If the shimmer is wanted, the cheap version is to drive the two
+/// opacities off the existing `_open` controller so the glyph breathes
+/// once as the dial opens and once as it shuts. That settles, so it
+/// costs nothing at rest and keeps the tests green.
+class _SparkleTwin extends StatelessWidget {
+  final double size;
+
+  const _SparkleTwin({required this.size});
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox.square(
+      dimension: size,
+      child: CustomPaint(
+        painter: _SparkleTwinPainter(
+          bigColor: AppColors.onPrimary,
+          smallColor: AppColors.amber,
+        ),
+      ),
+    );
+  }
+}
+
+/// Transcribed 1:1 from the two `<path d="...">` in
+/// `assets/icons/sparkle-twin.svg`. Coordinates are left in that file's
+/// 38x38 viewBox and the canvas is scaled instead, so the numbers below
+/// can be diffed against the SVG without arithmetic. Edit one, edit
+/// both.
+class _SparkleTwinPainter extends CustomPainter {
+  /// Big centred star — carries the glyph. Sits on [AppColors.primary],
+  /// so this is [AppColors.onPrimary] (white), exactly the colour the
+  /// `+` it replaced was painted in.
+  final Color bigColor;
+
+  /// Small top-trailing star. [AppColors.amber] — the app's existing
+  /// warm accent. Held slightly back in opacity so it reads as
+  /// secondary to the big star rather than competing with it.
+  final Color smallColor;
+
+  const _SparkleTwinPainter({
+    required this.bigColor,
+    required this.smallColor,
+  });
+
+  /// The viewBox the path coordinates below are expressed in.
+  static const double _box = 38;
+
+  /// Matches `opacity` on the small star's path in the SVG.
+  static const double _smallOpacity = 0.9;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    canvas.save();
+    canvas.scale(size.shortestSide / _box);
+
+    final big = Path()
+      ..moveTo(19, 3.42)
+      ..cubicTo(20.71, 13.86, 24.14, 17.29, 34.58, 19)
+      ..cubicTo(24.14, 20.71, 20.71, 24.14, 19, 34.58)
+      ..cubicTo(17.29, 24.14, 13.86, 20.71, 3.42, 19)
+      ..cubicTo(13.86, 17.29, 17.29, 13.86, 19, 3.42)
+      ..close();
+
+    final small = Path()
+      ..moveTo(31.87, 2)
+      ..cubicTo(32.43, 5.44, 33.56, 6.57, 37, 7.13)
+      ..cubicTo(33.56, 7.69, 32.43, 8.82, 31.87, 12.26)
+      ..cubicTo(31.31, 8.82, 30.18, 7.69, 26.74, 7.13)
+      ..cubicTo(30.18, 6.57, 31.31, 5.44, 31.87, 2)
+      ..close();
+
+    canvas.drawPath(big, Paint()..color = bigColor);
+    canvas.drawPath(
+      small,
+      Paint()..color = smallColor.withValues(alpha: _smallOpacity),
+    );
+
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(_SparkleTwinPainter old) =>
+      old.bigColor != bigColor || old.smallColor != smallColor;
 }

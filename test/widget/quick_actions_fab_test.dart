@@ -62,7 +62,9 @@ void main() {
       await tester.pumpWidget(_harness(visible: true, onGoToBranch: (_) {}));
       await tester.pumpAndSettle();
 
-      expect(find.byIcon(Icons.add), findsOneWidget);
+      expect(find.byKey(QuickActionsFab.mainButtonKey), findsOneWidget);
+      expect(find.byIcon(Icons.add), findsNothing,
+          reason: 'the main button paints the sparkle glyph, not an Icon');
       expect(find.text('Add / Search friends'), findsOneWidget);
       expect(find.text('New battle'), findsOneWidget);
       expect(find.text('Start Track'), findsOneWidget);
@@ -86,7 +88,7 @@ void main() {
           .pumpWidget(_harness(visible: true, onGoToBranch: (i) => branch = i));
       await tester.pumpAndSettle();
 
-      await tester.tap(find.byIcon(Icons.add));
+      await tester.tap(find.byKey(QuickActionsFab.mainButtonKey));
       await tester.pumpAndSettle();
 
       await _tapRow(tester, 'Start Track');
@@ -100,7 +102,7 @@ void main() {
           .pumpWidget(_harness(visible: true, onGoToBranch: (_) => calls++));
       await tester.pumpAndSettle();
 
-      await tester.tap(find.byIcon(Icons.add));
+      await tester.tap(find.byKey(QuickActionsFab.mainButtonKey));
       await tester.pumpAndSettle();
       await _tapRow(tester, 'Start Track');
       expect(calls, 1);
@@ -117,7 +119,7 @@ void main() {
           .pumpWidget(_harness(visible: true, onGoToBranch: (_) => calls++));
       await tester.pumpAndSettle();
 
-      await tester.tap(find.byIcon(Icons.add));
+      await tester.tap(find.byKey(QuickActionsFab.mainButtonKey));
       await tester.pumpAndSettle();
 
       // Top-left corner — scrim only, well clear of every row.
@@ -138,7 +140,7 @@ void main() {
       ));
       await tester.pumpAndSettle();
 
-      await tester.tap(find.byIcon(Icons.add));
+      await tester.tap(find.byKey(QuickActionsFab.mainButtonKey));
       await tester.pumpAndSettle();
       await _tapRow(tester, 'Start Track');
 
@@ -152,7 +154,7 @@ void main() {
           _harness(visible: false, onGoToBranch: (i) => branch = i));
       await tester.pumpAndSettle();
 
-      await tester.tap(find.byIcon(Icons.add), warnIfMissed: false);
+      await tester.tap(find.byKey(QuickActionsFab.mainButtonKey), warnIfMissed: false);
       await tester.pumpAndSettle();
 
       await _tapRow(tester, 'Start Track');
