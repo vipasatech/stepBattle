@@ -10,6 +10,7 @@ import '../providers/clan_provider.dart';
 import '../providers/friend_provider.dart';
 import '../providers/notification_provider.dart';
 import '../services/battle_service.dart' show AcceptInviteOutcome;
+import '../utils/invite_action_state.dart';
 import '../widgets/bottom_sheet_handle.dart';
 
 /// Full-screen notifications surface. Reached from the bell icon in
@@ -536,6 +537,37 @@ class _NotificationCard extends ConsumerWidget {
     final (icon, colour) = _styleForType(notification.type);
     final isUnread = !notification.read;
 
+    // Accept / Decline visibility comes from the LIVE pending-invite
+    // state, not from this notification row's `read` flag. See
+    // `inviteActionState` for why: resolving an invite anywhere other
+    // than this sheet (the Battles tab, an invite toast, another
+    // device) left the row unread, so the buttons stayed live and fired
+    // into an already-resolved invite.
+    //
+    // All three providers are already watched app-wide for the badge
+    // counts, so watching them here adds no queries or subscriptions.
+    // `.valueOrNull` is deliberate — a null set means "not known yet"
+    // and `inviteActionState` treats that as "leave the buttons alone",
+    // so a loading frame or a stream error can never hide a real invite.
+    final actionState = inviteActionState(
+      notification: notification,
+      pendingBattleIds: ref
+          .watch(incomingBattleInvitesProvider)
+          .valueOrNull
+          ?.map((b) => b.battleId)
+          .toSet(),
+      pendingClanIds: ref
+          .watch(incomingClanInvitesProvider)
+          .valueOrNull
+          ?.map((c) => c.clanId)
+          .toSet(),
+      pendingRelationshipIds: ref
+          .watch(incomingRequestsProvider)
+          .valueOrNull
+          ?.map((r) => r.relationshipId)
+          .toSet(),
+    );
+
     return InkWell(
       borderRadius: BorderRadius.circular(18),
       onTap: () {
@@ -619,9 +651,33 @@ class _NotificationCard extends ConsumerWidget {
             ),
             // Inline Accept / Decline for actionable notifications
             // (battle invite, friend request, clan invite).
-            if (notification.isActionable) ...[
+            if (actionState == InviteActionState.actionable) ...[
               const SizedBox(height: 12),
               _InviteActions(notification: notification),
+            ] else if (actionState == InviteActionState.resolved) ...[
+              // The invite was real but is no longer pending. Say so
+              // rather than leaving a bare row — otherwise the card
+              // looks identical to one that never had buttons, and the
+              // user can't tell whether their earlier Accept landed.
+              const SizedBox(height: 12),
+              Row(
+                children: [
+                  Icon(
+                    Icons.check_circle_outline,
+                    size: 15,
+                    color: AppColors.onSurfaceVariant.withValues(alpha: 0.7),
+                  ),
+                  const SizedBox(width: 6),
+                  Text(
+                    'Already handled',
+                    style: theme.textTheme.labelSmall?.copyWith(
+                      color:
+                          AppColors.onSurfaceVariant.withValues(alpha: 0.7),
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ],
+              ),
             ],
           ],
         ),
@@ -691,6 +747,22 @@ class _InviteActionsState extends ConsumerState<_InviteActions> {
       await action();
       await markNotificationRead(widget.notification.id);
     } catch (e) {
+      // "You already did this" is not a failure. `inviteActionState`
+      // removes the buttons once the live invite is gone, but it cannot
+      // close the race: two taps a second apart, or a resolution on
+      // another device landing between this card rendering and the tap.
+      // Treat it as done — mark the row read so the buttons go away for
+      // good, and confirm instead of showing a red error. This is the
+      // path that produced the two `acceptInvite:failed` entries at
+      // 13:16:03 and 13:16:05 on 2026-12-13.
+      if (isAlreadyResolvedInviteError(e)) {
+        await markNotificationRead(widget.notification.id);
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Already handled.')),
+        );
+        return;
+      }
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('Action failed: $e')),

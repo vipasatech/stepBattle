@@ -6,6 +6,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import '../config/constants.dart';
 import '../models/battle_model.dart';
 import '../utils/app_logger.dart';
+import '../utils/invite_action_state.dart';
 import '../utils/stream_debounce.dart';
 import 'observability_service.dart';
 // XPService + MissionService imports removed in 1.1.6+29 alongside
@@ -607,6 +608,19 @@ class BattleService {
       }
       return AcceptInviteOutcome.regular;
     } catch (e, s) {
+      // An invite that was already accepted or declined is an expected
+      // race, not a fault: the user tapped twice, or resolved it from
+      // the Battles tab / an invite toast / another device. Callers
+      // turn this into a quiet "Already handled", so logging it at
+      // error level only filled the in-app Diagnostics error list with
+      // entries that looked like real failures. Still logged, at warn,
+      // because a sudden burst of them would mean the UI has started
+      // offering dead buttons again.
+      if (isAlreadyResolvedInviteError(e)) {
+        AppLogger.battle.w('acceptInvite:alreadyResolved',
+            fields: {'battleId': battleId, 'userId': userId});
+        rethrow;
+      }
       AppLogger.battle.e('acceptInvite:failed',
           fields: {'battleId': battleId, 'userId': userId},
           error: e,

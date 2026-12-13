@@ -5,6 +5,7 @@ import '../config/constants.dart';
 import '../models/mission_model.dart';
 import '../models/step_log_model.dart';
 import '../utils/app_logger.dart';
+import '../utils/jwt_retry.dart';
 import 'google_fit_service.dart';
 import 'health_service.dart';
 import 'mission_service.dart';
@@ -204,12 +205,37 @@ class StepService {
     required String source,
   }) async {
     // Read previous so we can compute the delta to apply to total_steps_all_time.
-    final existing = await _supabase
-        .from('step_logs')
-        .select('step_count')
-        .eq('user_id', userId)
-        .eq('date', today)
-        .maybeSingle();
+    //
+    // The JWT-expiry retry sits on THIS call and nowhere else in this
+    // method, for two reasons:
+    //
+    //  1. It is side-effect free, so re-running it is always safe. The
+    //     three writes below are not: if a token died after the
+    //     `step_logs` upsert committed, re-running the whole method
+    //     would re-read `prev` as the already-written value, compute
+    //     `delta == 0`, and skip the `total_steps_all_time` increment —
+    //     silently under-counting the lifetime counter that every
+    //     active battle's `current_steps` is derived from.
+    //  2. It is the first authed call of the tick, so healing it heals
+    //     the rest: `withJwtRetry` refreshes the token on the shared
+    //     client, and every later call in this method and in the
+    //     streak / mission / battle / clan phases then proceeds on a
+    //     fresh token. In the 2026-12-13 cluster all six failures came
+    //     from one already-expired token, so this single guard covers
+    //     the whole observed shape.
+    //
+    // A token that expires *mid-tick* (after this read succeeds) still
+    // fails that tick, exactly as before — no worse than today, and the
+    // next tick recovers.
+    final existing = await withJwtRetry(
+      () => _supabase
+          .from('step_logs')
+          .select('step_count')
+          .eq('user_id', userId)
+          .eq('date', today)
+          .maybeSingle(),
+      label: 'readStepLogPrev',
+    );
     final previousSteps = (existing?['step_count'] as num?)?.toInt() ?? 0;
     final delta = steps - previousSteps;
 
