@@ -13,6 +13,7 @@ import 'providers/xp_telemetry_provider.dart';
 import 'services/apple_iap_service.dart';
 import 'services/deep_link_service.dart';
 import 'services/local_profile_photo_service.dart';
+import 'utils/app_logger.dart';
 import 'utils/permission_coordinator.dart';
 
 class StepBattleApp extends ConsumerStatefulWidget {
@@ -124,10 +125,28 @@ class _StepBattleAppState extends ConsumerState<StepBattleApp>
       if (PermissionCoordinator.instance.isFlowActive) {
         await PermissionCoordinator.instance.awaitDrain();
       }
-      // Push through the router. If the user is already on that
-      // battle-ground route, the router's redirect handles same-route
-      // no-op. Consumer clears the state so we're re-armed.
-      router.push('/battle-ground/$next');
+      // Push through the router, unless we are already standing on this
+      // exact arena.
+      //
+      // The comment that used to sit here claimed "the router's redirect
+      // handles same-route no-op". It does not: no redirect in
+      // routes.dart mentions battle-ground, and go_router's `push` never
+      // dedups by location. So this could stack a second identical arena
+      // on the first — most easily when a `battle_started` push is tapped
+      // as the app foregrounds and this detector fires for the same
+      // battle. Closing one then revealed the other, which is
+      // indistinguishable from the close button being broken.
+      //
+      // Consumer clears the state either way, so we're re-armed.
+      final target = '/battle-ground/$next';
+      final current =
+          router.routerDelegate.currentConfiguration.uri.toString();
+      if (current == target) {
+        AppLogger.nav.i('arenaAutoNav:alreadyThere', fields: {'route': target});
+      } else {
+        AppLogger.nav.i('arenaAutoNav:push', fields: {'route': target});
+        router.push(target);
+      }
       ref.read(battleActivationDetectorProvider.notifier).consume();
     });
     final mode = ref.watch(themeModePrefProvider);

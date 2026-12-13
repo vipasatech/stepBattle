@@ -9,6 +9,7 @@ import '../../models/battle_model.dart';
 import '../../providers/auth_provider.dart';
 import '../../providers/battle_provider.dart';
 import '../../services/battleground_tile.dart';
+import '../../utils/app_logger.dart';
 import '../../widgets/shimmer_loader.dart';
 import 'widgets/countdown_ring.dart';
 import 'widgets/leaderboard_pill.dart';
@@ -347,6 +348,21 @@ class _BattleGroundScreenState extends ConsumerState<BattleGroundScreen>
     return Scaffold(
       backgroundColor: Colors.black,
       body: battleAsync.when(
+        // A realtime reconnect rebuilds the subscription — see
+        // retryingRealtimeStream and onReconnectingChanged on
+        // battleDetailProvider, whose existence is the proof that
+        // reconnects are expected. Without this flag that drop back to
+        // `loading` blanks a LIVE arena to a full-screen shimmer every
+        // time the socket blips. Keep painting the last good battle
+        // instead. `skipError` does the same for a transient stream
+        // error arriving on top of data we already have.
+        //
+        // Neither flag touches the FIRST load: there is no previous
+        // value then, so the shimmer still shows, which is what it is
+        // for. The error branch below is now reached only when the very
+        // first load fails.
+        skipLoadingOnReload: true,
+        skipError: true,
         loading: () => const _ArenaShimmer(),
         error: (e, _) => Center(
           child: Padding(
@@ -369,14 +385,24 @@ class _BattleGroundScreenState extends ConsumerState<BattleGroundScreen>
           // rebuilds when battleDetailProvider streams the completed
           // state. In the interim the arena still animates against
           // whatever current_steps are cached.
-          // Block the arena on step-goals fetch — the positions depend
-          // on the collective daily-goal average and starting the
-          // cinematic against a fallback map would then jitter runners
-          // when the fetch resolves. Fetch is one batched query, ~100
-          // ms typical; a brief spinner is cleaner than mid-cinematic
-          // jump. On error, fall back to a synthetic goals map keyed
+          // Block the arena on the FIRST step-goals fetch — positions
+          // depend on the collective daily-goal average, and starting
+          // the cinematic against a fallback map would jitter runners
+          // when the real fetch resolves. One batched query, ~100 ms
+          // typical; a brief spinner beats a mid-cinematic jump. On a
+          // first-load error, fall back to a synthetic goals map keyed
           // to defaults so the arena still opens.
+          //
+          // Only the first fetch, though. The skip flags keep every
+          // LATER resolution from swapping a painted arena out for the
+          // shimmer. They are belt-and-braces next to the selectAsync
+          // fix in battleParticipantGoalsProvider, which stops step
+          // ticks from re-triggering this fetch at all: that provider
+          // is the root-cause fix, these flags make the screen immune
+          // to anything else that reloads it.
           return goalsAsync.when(
+            skipLoadingOnReload: true,
+            skipError: true,
             loading: () => const _ArenaShimmer(),
             error: (_, __) =>
                 _buildArenaScene(battle, uid, const <String, int>{}),
@@ -385,6 +411,39 @@ class _BattleGroundScreenState extends ConsumerState<BattleGroundScreen>
         },
       ),
     );
+  }
+
+  /// Leave the arena.
+  ///
+  /// Deliberately NOT a bare `context.pop()`. The arena is a ROOT-level
+  /// route (`parentNavigatorKey: _rootNavigatorKey` in routes.dart), so
+  /// anything that REPLACES the stack instead of pushing onto it leaves
+  /// this screen as the only entry on the root navigator — a tapped
+  /// `battle_started` push used to do exactly that. go_router does not
+  /// quietly no-op an impossible pop, it THROWS
+  /// `GoError('There is nothing to pop')`, and a throw inside a tap
+  /// callback is swallowed by the framework. In release the user sees
+  /// the tap land and nothing happen, no matter how many times they try.
+  /// That was a real user report, and it was invisible in-house because
+  /// every in-app route into the arena pushes.
+  ///
+  /// The entry path is fixed at source in MainShell's push-tap flush.
+  /// This stays regardless, as the guarantee: the only way out of a
+  /// full-screen route must never be able to do nothing.
+  void _closeArena(BuildContext context) {
+    final canPop = context.canPop();
+    AppLogger.nav.i('arena:close', fields: {
+      'battleId': widget.battleId,
+      'canPop': canPop,
+    });
+    if (canPop) {
+      context.pop();
+    } else {
+      // Nothing underneath. Land on Battles rather than trapping the
+      // user — they arrived from a battle, and it is a shell branch, so
+      // the nav bar comes back with it.
+      context.go('/battles');
+    }
   }
 
   Widget _buildArenaScene(
@@ -792,7 +851,7 @@ class _BattleGroundScreenState extends ConsumerState<BattleGroundScreen>
                 alignment: Alignment.topLeft,
                 child: _GlassIconBtn(
                   icon: Icons.close,
-                  onTap: () => context.pop(),
+                  onTap: () => _closeArena(context),
                 ),
               ),
               Align(

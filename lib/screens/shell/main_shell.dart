@@ -400,8 +400,42 @@ class _MainShellState extends ConsumerState<MainShell>
     }
 
     _pendingPushRoute = null;
-    AppLogger.notification.i('pushTap:navigated', fields: {'route': route});
-    context.go(route);
+
+    // `go` is right for shell branches (/home, /battles, /clan,
+    // /leaderboard) — those are a tab switch, which is what `go` is for.
+    //
+    // It is WRONG for the arena. `/battle-ground/:id` is declared with
+    // parentNavigatorKey: _rootNavigatorKey, so `go` makes it the only
+    // entry on the root navigator. go_router then throws
+    // `GoError('There is nothing to pop')` instead of no-opping, a tap
+    // callback swallows the throw, and the arena's close button does
+    // nothing at all — reported by a user, invisible in-house because
+    // every in-app route into the arena pushes. It has to sit ON TOP of
+    // the shell so there is something to go back to.
+    final isRootLevel = NotificationService.isRootLevelRoute(route);
+    final current =
+        GoRouter.of(context).routerDelegate.currentConfiguration.uri.toString();
+
+    // Pushing the arena we are already standing on would stack a second
+    // identical copy; closing one would reveal the other, which looks
+    // exactly like a broken close button. Compare the FULL location, so
+    // a different battle still navigates and so re-entering after
+    // navigating away still works.
+    if (isRootLevel && current == route) {
+      AppLogger.notification
+          .i('pushTap:alreadyThere', fields: {'route': route});
+      return;
+    }
+
+    AppLogger.notification.i('pushTap:navigated', fields: {
+      'route': route,
+      'mode': isRootLevel ? 'push' : 'go',
+    });
+    if (isRootLevel) {
+      context.push(route);
+    } else {
+      context.go(route);
+    }
   }
 
   Future<void> _runInitialSync(String uid) async {

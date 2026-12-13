@@ -1742,7 +1742,13 @@ class _BottomBar extends StatelessWidget {
               Padding(
                 padding: const EdgeInsets.only(top: 2),
                 child: Text(
-                  'Need ≥1 acceptor and members on ≥2 teams to start.',
+                  // Says the same thing as the `canStart` check above, in
+                  // words. It has to cover BOTH conditions at once, because
+                  // either one alone can be what's blocking the start —
+                  // so it can't say "one MORE player", which would be wrong
+                  // when the acceptor is already there and the teams aren't.
+                  'One other player must join, and two teams need players.',
+                  textAlign: TextAlign.center,
                   style: theme.textTheme.labelSmall?.copyWith(
                     color: AppColors.onSurfaceVariant,
                   ),

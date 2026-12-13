@@ -275,21 +275,68 @@ double? battleWinRatioOf(BattleWinStats s) =>
 /// positioning scale (leader hits the top of the arena at ~avg-goal ×
 /// battle-duration-days steps).
 ///
-/// Fetches once per arena open — battle re-emissions from realtime
-/// (step-count updates) do NOT retrigger this because the set of
-/// participants rarely changes mid-battle. If a fetch fails or a
-/// participant's row is missing, that user falls back to the default
-/// 8000-step goal.
-final battleParticipantGoalsProvider = FutureProvider.autoDispose
-    .family<Map<String, int>, String>((ref, battleId) async {
-  final battle = await ref.watch(battleDetailProvider(battleId).future);
-  if (battle == null) return const <String, int>{};
-  final userIds = battle.participants
+/// The accepted-participant roster of [participants] as one comparable
+/// value: their user ids, deduplicated, sorted, comma-joined.
+///
+/// Public and taking the participant list rather than a whole
+/// [BattleModel] so it can be unit-tested directly, the same way
+/// `pickAggregate` is in step_source_aggregator.dart. It is the entire
+/// mechanism of the arena-blink fix, so it is worth pinning: see
+/// test/unit/accepted_roster_key_test.dart.
+///
+/// Why a String and not a `List<String>`. Riverpod decides whether a
+/// selected value changed using `==`, and two lists holding identical
+/// strings are never `==` — so returning a list would register every
+/// emission as a change and filter nothing, which is the exact failure
+/// this replaced. A String compares by value. Participant ids are
+/// UUIDs, so the separator can never occur inside one.
+///
+/// Sorting matters for the same reason: the realtime payload does not
+/// guarantee participant order, and an unsorted join would churn the
+/// key on a pure reordering.
+String acceptedRosterKey(List<BattleParticipant>? participants) {
+  if (participants == null) return '';
+  final ids = participants
       .where((p) => p.inviteStatus == ParticipantInviteStatus.accepted)
       .map((p) => p.userId)
       .toSet()
-      .toList();
-  if (userIds.isEmpty) return const <String, int>{};
+      .toList()
+    ..sort();
+  return ids.join(',');
+}
+
+/// Re-runs ONLY when the accepted roster changes — never on a step update.
+///
+/// This used to open with `await ref.watch(battleDetailProvider(id).future)`,
+/// under a comment claiming step-count emissions did not retrigger it. They
+/// did. `ref.watch(provider.future)` depends on the PROVIDER, not on anything
+/// inside the battle, and [battleDetailProvider] is a realtime stream that
+/// emits on every step change — so each emission reloaded this one back into
+/// `AsyncLoading`. The arena renders `loading` as a full-screen shimmer, so
+/// the whole arena blinked off and on once per step tick. The body is
+/// cache-first and usually answers with zero queries, which is precisely why
+/// it read as a flash rather than as loading.
+///
+/// `selectAsync` collapses the battle to [_acceptedRosterKey] BEFORE the
+/// dependency is registered, so an emission that leaves the roster untouched
+/// invalidates nothing. The provider now does what the old comment promised.
+///
+/// Trade-off, deliberate: a participant editing their daily step goal
+/// mid-battle is no longer picked up until the arena is reopened. Arena
+/// positions scale by the average goal, so that is a real behaviour change.
+/// Mid-battle goal edits are rare, and the freshness was costing a blink on
+/// every single tick.
+///
+/// If a fetch fails or a participant's row is missing, that user falls back
+/// to the default 8000-step goal.
+final battleParticipantGoalsProvider = FutureProvider.autoDispose
+    .family<Map<String, int>, String>((ref, battleId) async {
+  final rosterKey = await ref.watch(
+    battleDetailProvider(battleId)
+        .selectAsync((b) => acceptedRosterKey(b?.participants)),
+  );
+  if (rosterKey.isEmpty) return const <String, int>{};
+  final userIds = rosterKey.split(',');
 
   // Cache-first: opponents in the arena are almost always the current
   // user's friends/family, which means their profile rows are already

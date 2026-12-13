@@ -227,6 +227,53 @@ class NotificationService {
   // Notification types (for deep linking)
   // ---------------------------------------------------------------------------
 
+  /// Routes that live on the ROOT navigator (`parentNavigatorKey:
+  /// _rootNavigatorKey` in routes.dart) rather than inside the shell.
+  ///
+  /// These must be PUSHED, never `go`-ne to. `go` replaces the stack,
+  /// which leaves a root-level route as the ONLY entry on the root
+  /// navigator — and go_router throws `GoError('There is nothing to
+  /// pop')` rather than no-opping, a throw that a tap callback
+  /// swallows. The screen's own close button then silently does
+  /// nothing, forever.
+  ///
+  /// That shipped: the battle-ground arena's X was dead for anyone who
+  /// arrived by tapping a `battle_started` push. It was invisible
+  /// in-house because every in-app route into the arena pushes.
+  ///
+  /// Shell branches (/home, /battles, /clan, /leaderboard) are the
+  /// opposite case — they are a tab switch, so `go` is right for them.
+  ///
+  /// Only `/battle-ground/` is reachable from [extractRoute] today. The
+  /// rest are listed so that pointing a future notification type at one
+  /// of them is safe by default instead of re-introducing the same bug.
+  /// Keep in step with routes.dart.
+  static const _rootLevelPrefixes = <String>[
+    '/battle-ground/',
+    '/team-lobby/',
+    '/battle-status/',
+    '/day-summary/',
+    '/battles/completed',
+    '/track/live',
+    '/track/save',
+    '/track/session/',
+    '/track/history',
+    '/missions',
+    '/family',
+    '/users/',
+    '/u/',
+  ];
+
+  /// Whether [route] renders above the shell and therefore has to be
+  /// pushed. See [_rootLevelPrefixes] for why this matters.
+  ///
+  /// Prefix matching is deliberate and the order of the list does not
+  /// matter, but the SHAPE of the entries does: `/battles/completed`
+  /// carries no trailing slash so it matches itself, while plain
+  /// `/battles` — a shell branch — correctly does not match it.
+  static bool isRootLevelRoute(String route) =>
+      _rootLevelPrefixes.any(route.startsWith);
+
   /// Extract deep link route from notification data payload.
   ///
   /// For "battle just activated" types (`battle_started`,
