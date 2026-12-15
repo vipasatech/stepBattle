@@ -18,6 +18,7 @@ import 'services/background_sync.dart';
 import 'services/local_profile_photo_service.dart';
 import 'services/native_step_service.dart';
 import 'services/observability_service.dart';
+import 'services/notification_service.dart';
 import 'services/persistent_notifications.dart';
 import 'utils/app_logger.dart';
 import 'utils/cross_isolate_kv.dart';
@@ -198,6 +199,10 @@ void main() async {
   await Firebase.initializeApp(
     options: DefaultFirebaseOptions.currentPlatform,
   );
+
+  // Must come before any other FirebaseMessaging call: the tap that
+  // launched the app can arrive at any moment from here on.
+  NotificationService.startPushTapCapture();
 
   // Register the FCM background handler so push sent by the server (battle
   // results, invites) is delivered while the app is backgrounded/terminated.

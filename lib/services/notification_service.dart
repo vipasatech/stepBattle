@@ -6,6 +6,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../utils/app_logger.dart';
 import '../utils/permission_coordinator.dart';
+import '../utils/push_tap_inbox.dart';
 
 /// Handles FCM push notifications: permissions, token, foreground/background.
 class NotificationService {
@@ -210,18 +211,49 @@ class NotificationService {
     FirebaseMessaging.onMessage.listen(onMessage);
   }
 
-  /// Handle notification tap when app was in background/terminated.
-  /// Returns the subscription so the caller can cancel it in `dispose`.
-  StreamSubscription<RemoteMessage> setupBackgroundTapHandler({
-    required void Function(RemoteMessage message) onMessageOpenedApp,
-  }) {
-    return FirebaseMessaging.onMessageOpenedApp.listen(onMessageOpenedApp);
+  /// Taps on push notifications, held until MainShell can act on them.
+  static final PushTapInbox pushTaps = PushTapInbox();
+
+  static bool _capturingPushTaps = false;
+
+  /// Start collecting taps into [pushTaps].
+  ///
+  /// MUST run in `main()` before any other FirebaseMessaging call. The
+  /// first such call connects the plugin's tap events to a stream that
+  /// buffers nothing, so a launch tap is lost if nobody listens yet.
+  static void startPushTapCapture() {
+    if (_capturingPushTaps) return;
+    _capturingPushTaps = true;
+    FirebaseMessaging.onMessageOpenedApp
+        .listen((message) => pushTaps.add(_toPushTap(message, 'opened')));
   }
 
-  /// Check if app was opened from a terminated state via notification.
-  Future<RemoteMessage?> getInitialMessage() async {
-    return _messaging.getInitialMessage();
+  /// Collect the tap that launched the app, where the platform reports it
+  /// this way (Android; iOS no longer does, see [PushTapInbox]).
+  Future<void> collectInitialPushTap() async {
+    final message = await _messaging.getInitialMessage();
+    if (message != null) pushTaps.add(_toPushTap(message, 'initial'));
   }
+
+  /// Keep [pushTaps] in step with the session. Signing out also collects
+  /// the platform's own saved launch tap, so it is discarded too instead
+  /// of surfacing after the next login.
+  static Future<void> setPushTapsSignedIn(bool signedIn) async {
+    pushTaps.setSignedIn(signedIn);
+    if (signedIn) return;
+    try {
+      final message = await FirebaseMessaging.instance.getInitialMessage();
+      if (message != null) pushTaps.add(_toPushTap(message, 'initial'));
+    } catch (_) {
+      // Best effort: the worst case is one stale navigation.
+    }
+  }
+
+  static PushTap _toPushTap(RemoteMessage message, String source) => PushTap(
+        id: message.messageId,
+        data: message.data,
+        source: source,
+      );
 
   // ---------------------------------------------------------------------------
   // Notification types (for deep linking)

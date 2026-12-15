@@ -1,8 +1,11 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../providers/auth_provider.dart';
 import '../providers/user_provider.dart';
+import '../services/notification_service.dart';
 import '../services/observability_service.dart';
 import '../utils/account_deletion.dart';
 import '../utils/app_logger.dart';
@@ -116,6 +119,10 @@ final routerProvider = Provider<GoRouter>((ref) {
     if (deleting != null && !next.isLoading) {
       final uid = next.valueOrNull?.id;
       if (uid == null || uid != deleting) AccountDeletion.end();
+    }
+    if (next.hasValue && !next.isLoading) {
+      unawaited(
+          NotificationService.setPushTapsSignedIn(next.valueOrNull != null));
     }
     refreshNotifier.value++;
   });

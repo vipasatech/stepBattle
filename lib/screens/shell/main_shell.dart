@@ -34,6 +34,7 @@ import '../../services/alarm_wake_scheduler.dart';
 import '../../services/step_source_aggregator.dart';
 import '../../utils/app_logger.dart';
 import '../../utils/hive_lifecycle.dart';
+import '../../utils/push_tap_inbox.dart';
 import '../../widgets/app_icon.dart';
 import '../../widgets/coming_soon_sheet.dart';
 import '../../widgets/battle_invite_toast_host.dart';
@@ -78,14 +79,6 @@ class MainShell extends ConsumerStatefulWidget {
 class _MainShellState extends ConsumerState<MainShell>
     with WidgetsBindingObserver, TickerProviderStateMixin {
   bool _backfillTriggered = false;
-
-  /// Push-tap subscription, kept so `dispose` can cancel it.
-  ///
-  /// Typed loosely on purpose: the FCM `RemoteMessage` type stays behind
-  /// [NotificationService], as everywhere else in this file. Dart generics
-  /// are covariant, so the concrete `StreamSubscription<RemoteMessage>`
-  /// assigns here cleanly.
-  StreamSubscription<Object?>? _pushTapSub;
 
   /// A route from a notification tap that could not be applied yet.
   ///
@@ -155,12 +148,9 @@ class _MainShellState extends ConsumerState<MainShell>
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _consumePendingDeepLink();
     });
-    // FCM taps. Wired here — NOT from build() behind an auth check, which
-    // is where it lived until 2026-11-22. `onMessageOpenedApp` is a plain
-    // broadcast stream and buffers nothing, so every event emitted before
-    // the subscription existed was lost for good. On a cold launch that
-    // window spans splash + Supabase session restore + the first build
-    // with a non-null uid, which is precisely when a launch-by-tap fires.
+    // FCM taps. Listening starts in main(), because this shell only mounts
+    // after the splash and a launch tap arrives well before that. Anything
+    // collected in the meantime is delivered here.
     _setupPushNavigation();
   }
 
@@ -170,7 +160,7 @@ class _MainShellState extends ConsumerState<MainShell>
     WidgetsBinding.instance.removeObserver(this);
     FlutterForegroundTask.removeTaskDataCallback(_onTaskData);
     pendingDeepLinkNotifier.removeListener(_consumePendingDeepLink);
-    _pushTapSub?.cancel();
+    NotificationService.pushTaps.detach(_handlePushTap);
     // We deliberately do NOT stop the foreground service here. The shell can
     // unmount for benign reasons (navigating to a root-level route like
     // /track or /profile re-creates the shell on the way back), and stopping
@@ -335,21 +325,12 @@ class _MainShellState extends ConsumerState<MainShell>
   /// the relevant tab (battle result → Battles, etc. via [NotificationService.
   /// extractRoute]). Covers both the background-tap and cold-start cases.
   void _setupPushNavigation() {
-    final svc = ref.read(notificationServiceProvider);
+    // Delivers a tap held since launch, then every later one.
+    NotificationService.pushTaps.attach(_handlePushTap);
 
-    // Warm app (background or foreground) — the OS showed the alert and
-    // the user tapped it.
-    _pushTapSub = svc.setupBackgroundTapHandler(
-      onMessageOpenedApp: (message) => _handlePushTap(message.data, 'opened'),
-    );
-
-    // App opened from a terminated state by tapping a push. Unlike the
-    // stream above this one is latched by the plugin, so calling it late
-    // is safe — but we still call it as early as possible.
-    svc.getInitialMessage().then((message) {
-      if (message == null) return;
-      _handlePushTap(message.data, 'initial');
-    });
+    // Android reports a launch tap here. The plugin saves it, so asking
+    // this late is safe, and the inbox drops it if already delivered.
+    unawaited(ref.read(notificationServiceProvider).collectInitialPushTap());
   }
 
   /// Turn a tapped notification's payload into a pending route.
@@ -360,11 +341,11 @@ class _MainShellState extends ConsumerState<MainShell>
   /// payload, the route table and the native delegate chain all had to be
   /// ruled out by inspection. These three lines make the next report
   /// self-diagnosing.
-  void _handlePushTap(Map<String, dynamic> data, String source) {
-    final route = NotificationService.extractRoute(data);
+  void _handlePushTap(PushTap tap) {
+    final route = NotificationService.extractRoute(tap.data);
     AppLogger.notification.i('pushTap:received', fields: {
-      'source': source,
-      'type': data['type'],
+      'source': tap.source,
+      'type': tap.data['type'],
       'route': route,
     });
     if (route == null) return;
