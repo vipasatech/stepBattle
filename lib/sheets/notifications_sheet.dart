@@ -49,6 +49,7 @@ class _NotificationsSheetState extends ConsumerState<NotificationsSheet> {
   final _searchController = TextEditingController();
   String _query = '';
   _Filter _filter = _Filter.all;
+  bool _markAllFailed = false;
 
   @override
   void dispose() {
@@ -56,10 +57,25 @@ class _NotificationsSheetState extends ConsumerState<NotificationsSheet> {
     super.dispose();
   }
 
+  Future<void> _markAllRead() async {
+    setState(() => _markAllFailed = false);
+    final saved = await ref
+        .read(locallyReadNotificationsProvider.notifier)
+        .markAllRead();
+    if (!saved && mounted) setState(() => _markAllFailed = true);
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final all = ref.watch(notificationsProvider).valueOrNull ?? [];
+    final all = ref.watch(visibleNotificationsProvider);
+    // Once everything is read, forget an earlier failure so it can't
+    // reappear when the next notification arrives.
+    ref.listen<int>(unreadNotificationCountProvider, (_, count) {
+      if (count == 0 && _markAllFailed) {
+        setState(() => _markAllFailed = false);
+      }
+    });
     final filtered = _apply(all);
     final unreadCount = all.where((n) => !n.read).length;
 
@@ -141,33 +157,40 @@ class _NotificationsSheetState extends ConsumerState<NotificationsSheet> {
             // "Mark all as read" sits on its own row below the chips so
             // it doesn't compete with the chip scroll space. Hidden when
             // there's nothing unread.
+            // A failed save is reported here because a SnackBar would be
+            // hidden behind this sheet.
             if (unreadCount > 0)
-              Align(
-                alignment: Alignment.centerRight,
-                child: Padding(
-                  padding: const EdgeInsets.only(right: 12),
-                  child: TextButton(
-                    style: TextButton.styleFrom(
-                      foregroundColor: AppColors.primary,
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 8),
-                      visualDensity: VisualDensity.compact,
+              Padding(
+                padding: const EdgeInsets.only(left: 20, right: 12),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: _markAllFailed
+                          ? Text(
+                              "Couldn't mark as read. Check your connection "
+                              'and try again.',
+                              style: theme.textTheme.bodySmall?.copyWith(
+                                color: AppColors.error,
+                              ),
+                            )
+                          : const SizedBox.shrink(),
                     ),
-                    onPressed: () async {
-                      final uid =
-                          Supabase.instance.client.auth.currentUser?.id;
-                      if (uid != null) {
-                        await markAllNotificationsRead(uid);
-                      }
-                    },
-                    child: const Text(
-                      'Mark all as read',
-                      style: TextStyle(
-                        fontWeight: FontWeight.w700,
-                        fontSize: 12,
+                    TextButton(
+                      style: TextButton.styleFrom(
+                        foregroundColor: AppColors.primary,
+                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                        visualDensity: VisualDensity.compact,
+                      ),
+                      onPressed: _markAllRead,
+                      child: const Text(
+                        'Mark all as read',
+                        style: TextStyle(
+                          fontWeight: FontWeight.w700,
+                          fontSize: 12,
+                        ),
                       ),
                     ),
-                  ),
+                  ],
                 ),
               ),
 

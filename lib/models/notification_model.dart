@@ -42,6 +42,19 @@ class NotificationModel {
     this.read = false,
     required this.createdAt,
   });
+
+  /// The same notification, marked read.
+  NotificationModel asRead() => NotificationModel(
+        id: id,
+        userId: userId,
+        type: type,
+        title: title,
+        body: body,
+        data: data,
+        read: true,
+        createdAt: createdAt,
+      );
+
   /// Build from a Supabase `public.notifications` row.
   factory NotificationModel.fromSupabaseRow(Map<String, dynamic> d) {
     return NotificationModel(
