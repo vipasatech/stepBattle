@@ -13,6 +13,7 @@ import '../../utils/app_logger.dart';
 import '../../widgets/shimmer_loader.dart';
 import 'widgets/countdown_ring.dart';
 import 'widgets/leaderboard_pill.dart';
+import 'widgets/step_gap_layout.dart';
 
 /// Battle-ground arena — top-down 2D scroll of a Blender-rendered city
 /// with runner avatars overlaid on the road.
@@ -540,6 +541,15 @@ class _BattleGroundScreenState extends ConsumerState<BattleGroundScreen>
                 _StepGapIndicator(
                   leaderPos: leader,
                   trailerPos: runnerUp,
+                  // False when an even number of runners share #2's row:
+                  // they straddle the road centre and leave it free.
+                  trailerOnRoadCentre: positions.any((p) =>
+                      p.top == runnerUp.top &&
+                      (p.left +
+                                  p.size / 2 -
+                                  viewportWidth * (0.5 + _kRoadOffsetFrac))
+                              .abs() <
+                          p.size / 2),
                   gapSteps: gapSteps,
                   viewportWidth: viewportWidth,
                 ),
@@ -950,7 +960,7 @@ class _AvatarSpot extends StatelessWidget {
   Widget build(BuildContext context) {
     final avatarId = pos.participant.battleAvatarId ?? 'avatar_01';
     final assetPath = 'assets/images/avatars/$avatarId.png';
-    final badgeSize = pos.size * 0.35;
+    final badgeSize = pos.size * kRankBadgeFrac;
 
     return Positioned(
       top: pos.top,
@@ -1014,7 +1024,7 @@ class _AvatarSpot extends StatelessWidget {
             // with a 4-px gap so it never touches the character. Colour
             // by rank so #1 pops (gold) vs the pack.
             Positioned(
-              top: -(badgeSize + 4),
+              top: -(badgeSize + kRankBadgeGap),
               left: (pos.size - badgeSize) / 2,
               child: _RankBadge(rank: pos.rank, size: badgeSize),
             ),
@@ -1022,7 +1032,7 @@ class _AvatarSpot extends StatelessWidget {
             // spot themselves at a glance without opening the popup.
             if (pos.isMe)
               Positioned(
-                bottom: -pos.size * 0.20,
+                bottom: -pos.size * kYouLabelFrac,
                 left: 0,
                 right: 0,
                 child: Center(
@@ -1416,12 +1426,16 @@ class _StepGapIndicator extends StatelessWidget {
   /// anchored between #1 and #2 so both devices in a 1v1 see the
   /// same on-road arrow + gap number.
   final _AvatarPos trailerPos;
+
+  /// Whether a runner in #2's row stands on the road's centre line.
+  final bool trailerOnRoadCentre;
   final int gapSteps;
   final double viewportWidth;
 
   const _StepGapIndicator({
     required this.leaderPos,
     required this.trailerPos,
+    required this.trailerOnRoadCentre,
     required this.gapSteps,
     required this.viewportWidth,
   });
@@ -1438,18 +1452,13 @@ class _StepGapIndicator extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    // Buffer keeps the arrow's tip / stem's tail off the sprite outlines.
-    const double endBuffer = 10;
     // Shift by _kRoadOffsetFrac to sit on the cobblestone's true centre —
     // aligns with the runners, who use the same shift.
     final arrowCentreX =
         viewportWidth / 2 + viewportWidth * _kRoadOffsetFrac;
 
-    final spanTop = leaderPos.top + leaderPos.size + endBuffer;
-    final spanBottom = trailerPos.top - endBuffer;
-    final spanHeight = spanBottom - spanTop;
-
-    if (spanHeight <= 0) return const SizedBox.shrink();
+    // Same row (neck-and-neck): no road between them to paint on.
+    if (trailerPos.top <= leaderPos.top) return const SizedBox.shrink();
 
     // Marking dimensions — scaled to the arena's viewport so the arrow
     // reads roughly the same physical size on every device.
@@ -1459,7 +1468,6 @@ class _StepGapIndicator extends StatelessWidget {
     final textFontSize = viewportWidth * 0.045; // ~18 px
 
     final numText = gapSteps.toString(); // no comma per spec
-    final midY = (spanTop + spanBottom) / 2;
 
     // Measure the rotated text block. Rotated 90° CCW → the original
     // text WIDTH becomes the rotated widget's HEIGHT (space taken along
@@ -1490,18 +1498,30 @@ class _StepGapIndicator extends StatelessWidget {
     // When the span is too small to fit arrow + rotated-text + both
     // stems, fall back to just the text at midpoint.
     const stemTextPad = 6.0;
-    final minForFull =
-        arrowHeight + rotatedTextHeight + stemTextPad * 2 + 8;
+    final layout = StepGapLayout.compute(
+      leaderTop: leaderPos.top,
+      trailerTop: trailerPos.top,
+      avatarSize: leaderPos.size,
+      leaderIsMe: leaderPos.isMe,
+      trailerOnRoadCentre: trailerOnRoadCentre,
+      textLength: rotatedTextHeight,
+      arrowHeight: arrowHeight,
+      stemTextPad: stemTextPad,
+      viewportWidth: viewportWidth,
+    );
+    final spanTop = layout.spanTop;
+    final spanBottom = layout.spanBottom;
+    final midY = layout.textCentreY;
 
     Widget rotatedText() => RotatedBox(
           quarterTurns: 3, // 90° CCW — first digit at bottom, last at top
           child: Text(numText, style: textStyle),
         );
 
-    if (spanHeight < minForFull) {
+    if (!layout.showArrow) {
       return Positioned(
         top: midY - rotatedTextHeight / 2,
-        left: arrowCentreX - rotatedTextWidth / 2,
+        left: arrowCentreX + layout.textDx - rotatedTextWidth / 2,
         width: rotatedTextWidth,
         height: rotatedTextHeight,
         child: rotatedText(),
