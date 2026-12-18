@@ -33,7 +33,7 @@ class ActiveBattleCard extends ConsumerWidget {
     final overflow = all.length - visible.length;
 
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 32),
+      padding: const EdgeInsets.symmetric(vertical: 24),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [

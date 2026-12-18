@@ -613,29 +613,30 @@ class _HomeBody extends ConsumerWidget {
             ),
             Padding(padding: EdgeInsets.only(bottom: 0),  child: RepaintBoundary(child: StatPillsRow())),
             // bottom: 0 is deliberate. ActiveBattleCard supplies its own
-            // EdgeInsets.symmetric(vertical: 32), so it already owns the
-            // gap on BOTH sides. The 24 that used to sit here stacked on
-            // top of that bottom 32, making the space below the battle
-            // card 56 against 32 above it — visibly lopsided, which is
+            // EdgeInsets.symmetric(vertical: 24), so it already owns the
+            // gap on BOTH sides. A bottom gap here would stack on top of
+            // that, making the space below the battle card larger than
+            // the space above it — visibly lopsided, which is
             // what a tester reported. Anything added here reintroduces
             // that asymmetry; change the symmetric(vertical:) instead.
             Padding(padding: EdgeInsets.only(bottom: 0), child: RepaintBoundary(child: ActiveBattleCard())),
             // Bonus-quests tour step removed 2026-09-04 (user
             // request). Widget stays; the TourTarget wrapper is gone.
             //
-            // 32 matches the gap ActiveBattleCard puts above itself, so
+            // 24 matches the gap ActiveBattleCard puts above itself, so
             // the carousel → Today's Mission step reads the same as
             // stat pills → Active Battle. HighlightedMissionsSection has
             // no vertical padding of its own, so this is the whole gap.
+            // Every Home section gap is 24 (was 32 until 1.1.7+64).
             Padding(
-              padding: EdgeInsets.only(bottom: 32),
+              padding: EdgeInsets.only(bottom: 24),
               child: RepaintBoundary(child: HighlightedMissionsSection()),
             ),
             Padding(padding: EdgeInsets.only(bottom: 0),  child: RepaintBoundary(child: TodaysSessionCard())),
             // Wrapped in TourTarget (migration 0062) so step 1 of the
             // new-user tour spotlights today's goal card. Layout-neutral.
             Padding(
-              padding: EdgeInsets.only(bottom: 32),
+              padding: EdgeInsets.only(bottom: 24),
               child: TourTarget(
                 id: TourTargetId.homeStepCounter,
                 child: RepaintBoundary(child: DailyTargetCard()),

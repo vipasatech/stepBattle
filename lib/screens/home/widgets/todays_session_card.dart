@@ -44,7 +44,7 @@ class TodaysSessionCard extends ConsumerWidget {
     final scheme = Theme.of(context).colorScheme;
 
     return Padding(
-      padding: const EdgeInsets.only(bottom: 32),
+      padding: const EdgeInsets.only(bottom: 24),
       child: Material(
         color: scheme.surfaceContainerLow,
         borderRadius: BorderRadius.circular(20),

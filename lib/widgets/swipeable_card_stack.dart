@@ -95,7 +95,9 @@ class SwipeableCardStack extends StatefulWidget {
     this.swipeThreshold = 90,
     this.onTap,
     this.showDots = true,
-    this.dotsGap = 22,
+    // 22 → 16 in 1.1.7+64: tighter Home spacing. Only the two Home
+    // decks (Active Battles, Featured Missions) use this widget.
+    this.dotsGap = 16,
   });
 
   @override
