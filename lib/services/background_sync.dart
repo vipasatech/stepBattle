@@ -288,10 +288,31 @@ Future<DateTime?> _soonestActiveBattleEnd(String uid) async {
   }
 }
 
+/// Last step count [headlessStepSync] pushed from THIS isolate, and
+/// whether a sync is running. Used only by the 2-minute active-battle
+/// tick (`onlyIfChanged: true`) so standing still costs no writes and
+/// the fast tick never stacks on top of the regular one.
+int? _lastHeadlessSyncedSteps;
+bool _headlessSyncInFlight = false;
+
 /// Read the best-available step count and push it to Supabase. Fully
 /// self-contained (no Riverpod, no widget tree) so it works from a WorkManager
 /// callback or a foreground-service isolate. Never throws.
-Future<void> headlessStepSync() async {
+///
+/// [onlyIfChanged] skips the push when another sync is already running
+/// or the count equals the last one pushed from this isolate. Every
+/// existing caller leaves it false and behaves exactly as before.
+Future<void> headlessStepSync({bool onlyIfChanged = false}) async {
+  if (onlyIfChanged && _headlessSyncInFlight) return;
+  _headlessSyncInFlight = true;
+  try {
+    await _headlessStepSync(onlyIfChanged: onlyIfChanged);
+  } finally {
+    _headlessSyncInFlight = false;
+  }
+}
+
+Future<void> _headlessStepSync({required bool onlyIfChanged}) async {
   final stopwatch = Stopwatch()..start();
   ObservabilityService.breadcrumb('headless.start', category: 'bg.stepSync');
   try {
@@ -341,6 +362,10 @@ Future<void> headlessStepSync() async {
       return;
     }
 
+    if (onlyIfChanged && reading.aggregate == _lastHeadlessSyncedSteps) {
+      return;
+    }
+
     final source = reading.healthConnectSteps == reading.aggregate
         ? hc.sourceName
         : (reading.nativeSteps == reading.aggregate
@@ -358,6 +383,7 @@ Future<void> headlessStepSync() async {
       source: source,
       reading: reading,
     );
+    _lastHeadlessSyncedSteps = reading.aggregate;
 
     // 6. Push fresh values to the home-screen widget. Non-fatal — the sync
     //    is the important bit; widget freshness is best-effort.
@@ -936,6 +962,16 @@ class _StepSyncTaskHandler extends TaskHandler {
   /// for "auto-re-show within seconds" UX.
   Timer? _notifTimer;
 
+  /// End of the soonest active battle, refreshed on every 5-minute tick
+  /// by [_scheduleFinalSync]. Null when the user has no active battle.
+  DateTime? _activeBattleEnd;
+
+  /// Uploads steps every 2 minutes, but only while a battle is active
+  /// and only when the count moved, so opponents see this user's steps
+  /// sooner than the regular 5-minute tick. Idle users pay nothing.
+  Timer? _battleSyncTimer;
+  static const _battleSyncInterval = Duration(minutes: 2);
+
   @override
   Future<void> onStart(DateTime timestamp, TaskStarter starter) async {
     unawaited(_markForegroundAlive());
@@ -960,6 +996,16 @@ class _StepSyncTaskHandler extends TaskHandler {
       final pn = PersistentNotifications.instance;
       if (!pn.isBattlePosted && !pn.isTrackPosted) return;
       _refreshAll(force: true);
+    });
+    _battleSyncTimer = Timer.periodic(_battleSyncInterval, (_) async {
+      final end = _activeBattleEnd;
+      if (end == null || DateTime.now().toUtc().isAfter(end)) return;
+      // With the app open the UI already uploads every ~10 s on change;
+      // a second writer here would only duplicate those writes.
+      try {
+        if (await FlutterForegroundTask.isAppOnForeground) return;
+      } catch (_) {}
+      await headlessStepSync(onlyIfChanged: true);
     });
   }
 
@@ -1068,6 +1114,7 @@ class _StepSyncTaskHandler extends TaskHandler {
       final uid = await _ensureBackgroundInitAndUid();
       if (uid == null) return;
       final end = await _soonestActiveBattleEnd(uid);
+      _activeBattleEnd = end;
       if (end == null) return;
       if (_scheduledEnd == end && (_finalSyncTimer?.isActive ?? false)) return;
       final delay = end
@@ -1088,6 +1135,7 @@ class _StepSyncTaskHandler extends TaskHandler {
   Future<void> onDestroy(DateTime timestamp) async {
     _finalSyncTimer?.cancel();
     _notifTimer?.cancel();
+    _battleSyncTimer?.cancel();
     // Pull down the secondary notifications when the service is being torn
     // down (e.g., the user signed out). Otherwise they linger orphaned.
     await PersistentNotifications.instance.cancelBattle();
