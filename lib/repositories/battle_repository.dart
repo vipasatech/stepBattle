@@ -7,7 +7,7 @@ import '../models/battle_model.dart';
 import '../services/supabase_api_client.dart';
 import '../utils/app_logger.dart';
 import '../utils/realtime_retry.dart';
-import '../utils/stream_debounce.dart';
+import 'battle_list_watcher.dart';
 import 'hive_json_cache.dart';
 
 /// Cache-then-network access for the user's battle list.
@@ -93,7 +93,10 @@ class BattleRepository {
   ///
   /// Emits the cached list on frame 1, then re-emits every time the
   /// retry-wrapped participant-row realtime subscription fires a delta
-  /// (join/leave/step-update). Each fresh emit rewrites the cache.
+  /// (join/leave/step-update) — the user's own rows AND every
+  /// opponent's row in their active battles, so an opponent's step sync
+  /// reaches Home and the Battles tab without waiting for the user's
+  /// own next sync. Each fresh emit rewrites the cache.
   ///
   /// The inner join step (participant IDs → full battles) is a
   /// synchronous await inside the map — if it throws, we swallow to
@@ -105,81 +108,63 @@ class BattleRepository {
     String userId, {
     void Function(bool reconnecting)? onReconnectingChanged,
   }) {
-    final controller = StreamController<List<BattleModel>>();
-    StreamSubscription<List<BattleModel>?>? sub;
-
-    controller.onListen = () {
-      final cached = readCached(userId);
-      if (cached != null && cached.isNotEmpty) controller.add(cached);
-
-      // Trailing-debounce the participant firehose. During a team
-      // battle every participant's `current_steps` updates on the
-      // same 60s sync cadence; before the debounce, each participant
-      // row change fired its own batched JOIN, so N players
-      // produced N heavy queries within a second. Coalescing to a
-      // single JOIN per 500 ms preserves live feel and drops per-
-      // tick network cost by ~N-1.
-      const debounceWindow = Duration(milliseconds: 500);
-      sub = retryingRealtimeStream<List<BattleModel>?>(
-        factory: () => debounceTrailing(
-          _supabase
-              .from('battle_participants')
-              .stream(primaryKey: ['battle_id', 'user_id'])
-              .eq('user_id', userId),
-          debounceWindow,
-        ).asyncMap((participantRows) async {
-          try {
-            final battleIds = participantRows
-                .map((r) => r['battle_id'] as String)
-                .toSet()
-                .toList();
-            if (battleIds.isEmpty) {
-              await _cache.writeRawList(_key(userId), const []);
-              return const <BattleModel>[];
-            }
-            final battlesRaw = await _supabase
-                .from('battles')
-                .select('*, battle_participants(*), battle_teams(*)')
-                .inFilter('id', battleIds)
-                // Hide retention-archived battles from the client
-                // stream — nightly cron sets archived_at once
-                // the retention window for all participants has
-                // elapsed.
-                .filter('archived_at', 'is', null)
-                .order('start_time', ascending: false)
-                // Cap the JOIN payload. `start_time desc` means the
-                // 50 most recent battles win — pending + active are
-                // naturally near the top (their start_time is now/
-                // future), and the last 5-ish completed sit under
-                // them. Users with heavy history get their oldest
-                // completed dropped from this stream; the full
-                // history screen (`/battles/completed`) fetches
-                // beyond this cap on demand via `getBattles`.
-                .limit(50);
-            final rows = List<Map<String, dynamic>>.from(battlesRaw);
-            await _cache.writeRawList(_key(userId), rows);
-            return rows.map(BattleModel.fromSupabaseRow).toList();
-          } catch (e, s) {
-            AppLogger.battle.e('battles.watchAll:resolveFailed',
-                fields: {'uid': userId}, error: e, stack: s);
-            // Skip this tick, keep the last-good emit visible.
-            return null;
-          }
-        }),
+    // Two realtime sources feed one debounced refetch — see
+    // [BattleListWatcher]. The own-row stream carries the reconnect
+    // banner exactly as before; the opponents' stream reconnects
+    // quietly so it can never flicker that banner on its own.
+    return BattleListWatcher.watch(
+      cached: readCached(userId),
+      ownRows: () => retryingRealtimeStream<List<Map<String, dynamic>>>(
+        factory: () => _supabase
+            .from('battle_participants')
+            .stream(primaryKey: ['battle_id', 'user_id'])
+            .eq('user_id', userId),
         debugLabel: 'battles.watchAll:$userId',
         category: LogCategory.battle,
         onReconnectingChanged: onReconnectingChanged,
-      ).listen((emit) {
-        if (emit != null) controller.add(emit);
-      });
-    };
-
-    controller.onCancel = () async {
-      await sub?.cancel();
-      sub = null;
-    };
-
-    return controller.stream;
+      ),
+      peerRows: (activeBattleIds) =>
+          retryingRealtimeStream<List<Map<String, dynamic>>>(
+        factory: () => _supabase
+            .from('battle_participants')
+            .stream(primaryKey: ['battle_id', 'user_id'])
+            .inFilter('battle_id', activeBattleIds),
+        debugLabel: 'battles.watchPeers:$userId',
+        category: LogCategory.battle,
+      ),
+      resolve: (battleIds) async {
+        try {
+          if (battleIds.isEmpty) {
+            await _cache.writeRawList(_key(userId), const []);
+            return const <BattleModel>[];
+          }
+          final battlesRaw = await _supabase
+              .from('battles')
+              .select('*, battle_participants(*), battle_teams(*)')
+              .inFilter('id', battleIds)
+              // Hide retention-archived battles from the client
+              // stream — nightly cron sets archived_at once the
+              // retention window for all participants has elapsed.
+              .filter('archived_at', 'is', null)
+              .order('start_time', ascending: false)
+              // Cap the JOIN payload. `start_time desc` means the 50
+              // most recent battles win — pending + active are
+              // naturally near the top, and the last 5-ish completed
+              // sit under them. The full history screen
+              // (`/battles/completed`) fetches beyond this cap on
+              // demand via `getBattles`.
+              .limit(50);
+          final rows = List<Map<String, dynamic>>.from(battlesRaw);
+          await _cache.writeRawList(_key(userId), rows);
+          return rows.map(BattleModel.fromSupabaseRow).toList();
+        } catch (e, s) {
+          AppLogger.battle.e('battles.watchAll:resolveFailed',
+              fields: {'uid': userId}, error: e, stack: s);
+          // Skip this tick, keep the last-good emit visible.
+          return null;
+        }
+      },
+    );
   }
 
   /// Sign-out cleanup — wipe every cached user's battle list.
