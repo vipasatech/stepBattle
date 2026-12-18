@@ -1,11 +1,13 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../config/colors.dart';
 import '../../../models/user_model.dart';
 import '../../../providers/local_profile_photo_provider.dart';
+import '../../../sheets/edit_survey_sheet.dart';
 import '../../../widgets/app_network_image.dart';
 import '../../../widgets/avatar_circle.dart';
 import '../../../widgets/pro_badge.dart';
@@ -37,23 +39,50 @@ class UserIdentitySection extends ConsumerWidget {
               // Name — matches Strava's profile-header weight/size.
               Row(
                 children: [
-                  Flexible(
-                    child: Text(
-                      user.friendlyName,
-                      style: theme.textTheme.titleLarge?.copyWith(
-                        fontWeight: FontWeight.w800,
-                        fontSize: 22,
-                        height: 1.1,
-                        letterSpacing: -0.2,
-                      ),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
+                  // Name + badge take every pixel the pencil doesn't, so
+                  // a long name ellipsizes only where it must.
+                  Expanded(
+                    child: Row(
+                      children: [
+                        Flexible(
+                          child: Text(
+                            user.friendlyName,
+                            style: theme.textTheme.titleLarge?.copyWith(
+                              fontWeight: FontWeight.w800,
+                              fontSize: 22,
+                              height: 1.1,
+                              letterSpacing: -0.2,
+                            ),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        const ProBadge(size: 18),
+                      ],
                     ),
                   ),
-                  const SizedBox(width: 6),
-                  const ProBadge(size: 18),
+                  IconButton(
+                    tooltip: 'Edit profile',
+                    onPressed: () => showEditSurveySheet(context),
+                    icon: Icon(
+                      Icons.edit_outlined,
+                      size: 20,
+                      color: AppColors.primary,
+                    ),
+                    visualDensity: VisualDensity.compact,
+                    padding: EdgeInsets.zero,
+                    constraints:
+                        const BoxConstraints(minWidth: 36, minHeight: 36),
+                  ),
                 ],
               ),
+              // User code, always visible so anyone who never finds the
+              // share icon can still read it out. Tap copies it.
+              if (user.userCode.isNotEmpty) ...[
+                const SizedBox(height: 2),
+                _UserCodeLine(code: user.userCode),
+              ],
               // Location — Strava keeps this at ~14 sp gray. Omitted
               // entirely when the user hasn't set a home yet.
               if (locationLine != null) ...[
@@ -68,10 +97,6 @@ class UserIdentitySection extends ConsumerWidget {
                   overflow: TextOverflow.ellipsis,
                 ),
               ],
-              // User code chip removed — the "Share my QR Code"
-              // button below the stats strip is the primary discovery
-              // path for the code now. Kept the widget class around
-              // as a private helper in case a caller re-adds it.
             ],
           ),
         ),
@@ -87,6 +112,60 @@ class UserIdentitySection extends ConsumerWidget {
       if ((u.countryName ?? '').isNotEmpty) u.countryName!,
     ];
     return parts.isEmpty ? null : parts.join(', ');
+  }
+}
+
+/// The user's permanent public code under their name, e.g. `#PCX74`.
+/// Tapping copies it, matching Settings → User code.
+class _UserCodeLine extends StatelessWidget {
+  final String code;
+  const _UserCodeLine({required this.code});
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Semantics(
+      button: true,
+      label: 'User code $code. Double tap to copy.',
+      excludeSemantics: true,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(6),
+        onTap: () async {
+          await Clipboard.setData(ClipboardData(text: code));
+          if (!context.mounted) return;
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text('Copied $code'),
+              behavior: SnackBarBehavior.floating,
+              duration: const Duration(seconds: 2),
+            ),
+          );
+        },
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 2),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                code,
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: AppColors.primary,
+                  fontSize: 13,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: 1.2,
+                ),
+              ),
+              const SizedBox(width: 6),
+              Icon(
+                Icons.copy_rounded,
+                size: 13,
+                color: AppColors.primary.withValues(alpha: 0.7),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 }
 
