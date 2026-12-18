@@ -3,7 +3,6 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:intl/intl.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
-import 'package:url_launcher/url_launcher.dart';
 
 import '../../../config/colors.dart';
 import '../../../config/purchases.dart';
@@ -11,6 +10,7 @@ import '../../../models/subscription_model.dart';
 import '../../../providers/auth_provider.dart';
 import '../../../providers/family_provider.dart';
 import '../../../providers/subscription_provider.dart';
+import '../../../services/apple_subscription_management.dart';
 import '../../../sheets/upgrade_cta_sheet.dart';
 import '../../../widgets/glass_card.dart';
 
@@ -288,10 +288,7 @@ class _SubscriptionSectionState
       child: FilledButton.icon(
         onPressed: () {
           if (manageViaApple) {
-            launchUrl(
-              Uri.parse(Purchases.appleManageSubscriptionsUrl),
-              mode: LaunchMode.externalApplication,
-            );
+            AppleSubscriptionManagement.open();
             return;
           }
           showUpgradeCtaSheet(context);

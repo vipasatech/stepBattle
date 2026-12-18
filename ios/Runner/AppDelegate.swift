@@ -37,6 +37,7 @@ import UIKit
 import Firebase
 import FirebaseMessaging
 import HealthKit
+import StoreKit
 import UserNotifications
 
 @main
@@ -114,6 +115,14 @@ import UserNotifications
     // or that launch does nothing.
     // -------------------------------------------------------------------------
     HealthKitBackgroundDelivery.shared.start(
+      binaryMessenger: flutterEngine.binaryMessenger
+    )
+
+    // -------------------------------------------------------------------------
+    // 5. Apple's in-app "Manage subscriptions" sheet for Settings → Manage
+    // subscription. See ManageSubscriptionsBridge below.
+    // -------------------------------------------------------------------------
+    ManageSubscriptionsBridge.shared.start(
       binaryMessenger: flutterEngine.binaryMessenger
     )
 
@@ -398,5 +407,56 @@ extension AppDelegate: MessagingDelegate {
     NSLog("StepBattle: FCM token = \(fcmToken ?? "nil")")
     // Dart's FirebaseMessaging.instance.onTokenRefresh stream picks this up
     // automatically. No manual forwarding needed.
+  }
+}
+
+// =============================================================================
+// Apple's in-app subscription management sheet.
+//
+// Settings → "Manage subscription" used to open
+// apps.apple.com/account/subscriptions. That page lists only production
+// App Store subscriptions, so every TestFlight (sandbox) subscriber saw
+// "You do not have any subscriptions". AppStore.showManageSubscriptions
+// shows the subscriptions of the environment the app runs in — sandbox
+// in TestFlight, production on the App Store — on top of the app.
+//
+// in_app_purchase_storekit 0.4.4 doesn't expose it, hence this channel.
+// Replies true when the sheet was shown (it returns once dismissed) and
+// false when it couldn't be, so Dart falls back to the web page.
+// =============================================================================
+final class ManageSubscriptionsBridge {
+  static let shared = ManageSubscriptionsBridge()
+  private static let channelName = "com.vipasa.stepbattle/subscriptions"
+  private var channel: FlutterMethodChannel?
+
+  func start(binaryMessenger: FlutterBinaryMessenger) {
+    let channel = FlutterMethodChannel(
+      name: Self.channelName,
+      binaryMessenger: binaryMessenger
+    )
+    channel.setMethodCallHandler { call, result in
+      guard call.method == "showManageSubscriptions" else {
+        result(FlutterMethodNotImplemented)
+        return
+      }
+      Task { @MainActor in
+        let scenes = UIApplication.shared.connectedScenes
+          .compactMap { $0 as? UIWindowScene }
+        guard let scene = scenes.first(where: { $0.activationState == .foregroundActive })
+          ?? scenes.first
+        else {
+          result(false)
+          return
+        }
+        do {
+          try await AppStore.showManageSubscriptions(in: scene)
+          result(true)
+        } catch {
+          NSLog("StepBattle: showManageSubscriptions failed: \(error.localizedDescription)")
+          result(false)
+        }
+      }
+    }
+    self.channel = channel
   }
 }
