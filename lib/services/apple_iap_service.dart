@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:in_app_purchase/in_app_purchase.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
@@ -46,6 +47,16 @@ import '../utils/app_logger.dart';
 /// purchase awaiting a parent's approval, for hours or days. Treated as
 /// an error the user sees a false failure; ignored, the sheet spins
 /// forever. It gets its own [IapResult].
+///
+/// **Never gate finishing on `pendingCompletePurchase`.**
+/// `in_app_purchase_storekit` 0.4.x runs StoreKit 2 by default, and in
+/// that mode it reports EVERY transaction as `PurchaseStatus.restored`
+/// (even a brand-new purchase) while `pendingCompletePurchase` is only
+/// true for `purchased`. Gating on it meant nothing was ever finished,
+/// so StoreKit kept handing back an old, already-credited XP
+/// transaction instead of charging a new one; the server correctly
+/// refused to credit it twice and the sheet still celebrated. See
+/// [_finish].
 ///
 /// ## Android
 ///
@@ -114,10 +125,23 @@ class AppleProducts {
 }
 
 class AppleIapService {
-  AppleIapService(this._ref, this._supabase);
+  AppleIapService(
+    this._ref,
+    this._supabase, {
+    @visibleForTesting String? Function()? currentUserId,
+    @visibleForTesting
+    Future<FunctionResponse> Function(Map<String, dynamic> body)? invokeVerify,
+    @visibleForTesting Duration finishTimeout = const Duration(seconds: 15),
+  })  : _currentUserIdOverride = currentUserId,
+        _invokeVerifyOverride = invokeVerify,
+        _finishTimeout = finishTimeout;
 
   final Ref _ref;
   final SupabaseClient _supabase;
+  final String? Function()? _currentUserIdOverride;
+  final Future<FunctionResponse> Function(Map<String, dynamic> body)?
+      _invokeVerifyOverride;
+  final Duration _finishTimeout;
 
   final InAppPurchase _iap = InAppPurchase.instance;
   StreamSubscription<List<PurchaseDetails>>? _sub;
@@ -310,9 +334,12 @@ class AppleIapService {
             error: e, stack: s);
         _settle(p.productID, IapOutcome(IapResult.error, _friendly(e)));
         // Still finish the transaction — leaving it unfinished makes
-        // StoreKit redeliver it on every launch forever.
+        // StoreKit redeliver it on every launch forever. Kept on the
+        // plugin's flag here: this path never reached the server, so
+        // on StoreKit 2 (flag false) StoreKit retrying it is the safe
+        // choice.
         if (p.pendingCompletePurchase) {
-          await _iap.completePurchase(p);
+          await _finish(p);
         }
       }
     }
@@ -332,7 +359,7 @@ class AppleIapService {
       case PurchaseStatus.canceled:
         AppLogger.payments
             .i('appleIap:cancelled', fields: {'product': p.productID});
-        if (p.pendingCompletePurchase) await _iap.completePurchase(p);
+        if (p.pendingCompletePurchase) await _finish(p);
         _settle(p.productID, const IapOutcome(IapResult.cancelled));
         return;
 
@@ -341,7 +368,7 @@ class AppleIapService {
           'product': p.productID,
           'err': p.error?.message ?? 'unknown',
         });
-        if (p.pendingCompletePurchase) await _iap.completePurchase(p);
+        if (p.pendingCompletePurchase) await _finish(p);
         _settle(
           p.productID,
           IapOutcome(IapResult.error,
@@ -357,7 +384,9 @@ class AppleIapService {
   }
 
   Future<void> _verifyAndFinish(PurchaseDetails p) async {
-    final userId = _supabase.auth.currentUser?.id;
+    final userId = _currentUserIdOverride != null
+        ? _currentUserIdOverride()
+        : _supabase.auth.currentUser?.id;
     if (userId == null) {
       // Signed out mid-purchase. Deliberately do NOT finish the
       // transaction — StoreKit will redeliver it next launch, by which
@@ -384,13 +413,22 @@ class AppleIapService {
 
     late final FunctionResponse res;
     try {
-      res = await _supabase.functions
-          .invoke('apple_iap_verify', body: {
-            'user_id': userId,
-            'transaction_id': transactionId,
-            'product_id': p.productID,
-          })
+      final body = <String, dynamic>{
+        'user_id': userId,
+        'transaction_id': transactionId,
+        'product_id': p.productID,
+      };
+      res = await (_invokeVerifyOverride != null
+              ? _invokeVerifyOverride(body)
+              : _supabase.functions.invoke('apple_iap_verify', body: body))
           .timeout(const Duration(seconds: 25));
+    } on FunctionException catch (e) {
+      // supabase_flutter throws on any non-2xx instead of returning it.
+      // The server DID answer, so route it to the rejection handling
+      // below rather than the "couldn't reach the server" branch —
+      // otherwise a 409 (revoked) transaction is never finished and
+      // comes back on every launch.
+      res = FunctionResponse(data: e.details, status: e.status);
     } catch (e, s) {
       AppLogger.payments.e('appleIap:verify_invoke_failed',
           fields: {'product': p.productID, 'err': e.toString()},
@@ -417,8 +455,8 @@ class AppleIapService {
       // A 409 means Apple itself says the transaction is revoked or the
       // row is in a terminal state. Retrying will never help, so finish
       // it rather than redelivering forever.
-      if (status == 409 && p.pendingCompletePurchase) {
-        await _iap.completePurchase(p);
+      if (status == 409) {
+        await _finish(p);
       }
       _settle(p.productID, IapOutcome(IapResult.error,
           detail != null
@@ -427,19 +465,64 @@ class AppleIapService {
       return;
     }
 
-    // Verified and credited. NOW it is safe to finish.
-    if (p.pendingCompletePurchase) {
-      await _iap.completePurchase(p);
-    }
+    // Verified. NOW it is safe to finish — always, whatever the
+    // plugin's `pendingCompletePurchase` says (see the class doc).
+    await _finish(p);
+
+    // The server answers `idempotent: true` when it already credited
+    // this exact transaction id. That is a redelivery of an old
+    // purchase, not new XP, so it must never trigger "+N XP added".
+    final data = res.data;
+    final replayed = data is Map && data['idempotent'] == true;
+    final isXp = AppleProducts.xpByAmount.containsValue(p.productID);
 
     AppLogger.payments.i('appleIap:verified', fields: {
       'product': p.productID,
       'restored': (p.status == PurchaseStatus.restored).toString(),
+      'replay': replayed.toString(),
     });
 
     _refreshEntitlements();
+
+    if (isXp && replayed) {
+      // Subscriptions are different: a replay re-applies the grant, so
+      // "success" is still true for them.
+      _settle(p.productID, const IapOutcome(IapResult.error,
+          'That purchase was already added to your balance, so no new XP '
+          'was added. Please try again.'));
+      return;
+    }
     _settle(p.productID, const IapOutcome(IapResult.success));
   }
+
+  /// Tells StoreKit the transaction is delivered so it stops handing it
+  /// back. Bounded: the StoreKit 2 plugin never completes its `finish`
+  /// call when it cannot find the transaction, and an unbounded await
+  /// here would stall every later purchase on the stream.
+  Future<void> _finish(PurchaseDetails p) async {
+    try {
+      await _iap.completePurchase(p).timeout(_finishTimeout);
+    } catch (e) {
+      // Not fatal: the server is idempotent, so a transaction that
+      // comes back is re-verified and finished next time.
+      AppLogger.payments.w('appleIap:finish_failed',
+          fields: {'product': p.productID, 'err': e.toString()});
+    }
+  }
+
+  /// Test hook: registers an awaiting buyer for [productId] the way
+  /// [_buy] does, without starting a StoreKit purchase.
+  @visibleForTesting
+  Future<IapOutcome> debugAwait(String productId) {
+    final c = Completer<IapOutcome>();
+    _waiting[productId] = c;
+    return c.future;
+  }
+
+  /// Test hook: feeds purchases through the same handler as the stream.
+  @visibleForTesting
+  Future<void> debugHandle(List<PurchaseDetails> purchases) =>
+      _onPurchases(purchases);
 
   /// Completes whoever is awaiting this product, if anyone.
   ///
